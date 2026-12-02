@@ -370,6 +370,11 @@
     });
     box.replaceChildren(head, msgs, h("div", { class: "composer" }, ta, h("div", { class: "row" }, note, send)));
     msgs.scrollTop = msgs.scrollHeight;
+    // Photos load after the first scroll; keep the newest message in view until the reader scrolls.
+    let pinned = true;
+    msgs.addEventListener("wheel", () => { pinned = false; }, { once: true, passive: true });
+    msgs.addEventListener("touchmove", () => { pinned = false; }, { once: true, passive: true });
+    $$("img", msgs).forEach((img) => img.addEventListener("load", () => { if (pinned) msgs.scrollTop = msgs.scrollHeight; }));
 
     async function loadOlder() {
       if (!inbox.next) return;
