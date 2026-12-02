@@ -1,0 +1,10 @@
+{
+  "name": "okrb-admin",
+  "private": true,
+  "version": "0.1.0",
+  "description": "admin.okretrobuys.com — private OK Retro Buys admin dashboard (Netlify static app + function)",
+  "type": "module",
+  "dependencies": {
+    "@netlify/blobs": "^8.1.0"
+  }
+}

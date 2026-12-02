@@ -1,0 +1,467 @@
+// OK Retro Buys admin — client. No framework, no build. Every value from the API is rendered as
+// text (never innerHTML), so lead names and message text cannot inject markup.
+(() => {
+  "use strict";
+  const ADMIN_HOST = "admin.okretrobuys.com";
+  // The public site repo also carries this folder; if it is ever served from the public site, send
+  // the visitor to the real admin host (whose /api exists and is protected).
+  if (location.hostname.endsWith("okretrobuys.com") && location.hostname !== ADMIN_HOST) {
+    location.replace(`https://${ADMIN_HOST}/`);
+    return;
+  }
+
+  const $ = (s, el = document) => el.querySelector(s);
+  const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+  function h(tag, attrs = {}, ...kids) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v == null || v === false) continue;
+      if (k === "class") el.className = v;
+      else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+      else if (k === "text") el.textContent = v;
+      else el.setAttribute(k, v === true ? "" : v);
+    }
+    for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : String(kid));
+    return el;
+  }
+  const money = (n) => (n == null ? "—" : `$${Number(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+  const int = (n) => (n == null ? "—" : Number(n).toLocaleString());
+  const pct = (n) => (n == null ? "—" : `${(n * 100).toFixed(1)}%`);
+  const dt = (iso) => (iso ? new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }) : "—");
+  const day = (iso) => (iso ? new Date(`${String(iso).slice(0, 10)}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "—");
+  const ago = (iso) => {
+    if (!iso) return "";
+    const s = (Date.now() - Date.parse(iso)) / 1000;
+    if (s < 3600) return `${Math.max(1, Math.round(s / 60))}m`;
+    if (s < 86400) return `${Math.round(s / 3600)}h`;
+    if (s < 86400 * 60) return `${Math.round(s / 86400)}d`;
+    return day(iso);
+  };
+
+  async function api(path, opts = {}) {
+    const r = await fetch(`/api/${path}`, {
+      credentials: "same-origin",
+      ...opts,
+      headers: { "x-okrb-admin": "1", ...(opts.body ? { "content-type": "application/json" } : {}), ...(opts.headers || {}) },
+    });
+    const body = await r.json().catch(() => ({}));
+    if (r.status === 401 || r.status === 403) {
+      if (!path.startsWith("login")) showLogin(r.status === 403 ? "That account can't open this admin." : "");
+      throw Object.assign(new Error(body.error || "unauthorized"), { status: r.status, body });
+    }
+    if (!r.ok) throw Object.assign(new Error(body.detail || body.error || `HTTP ${r.status}`), { status: r.status, body });
+    return body;
+  }
+
+  // ── auth ──────────────────────────────────────────────────────────────────
+  function showLogin(msg) {
+    $("#app").hidden = true;
+    $("#login").hidden = false;
+    const e = $("#login-error");
+    e.hidden = !msg;
+    e.textContent = msg || "";
+  }
+  $("#login-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const btn = ev.target.querySelector("button");
+    btn.disabled = true;
+    try {
+      await api("login", { method: "POST", body: JSON.stringify({ username: $("#u").value, password: $("#p").value }) });
+      $("#p").value = "";
+      start();
+    } catch (e) {
+      const m = e.status === 403 ? "That account can't open this admin." : e.status === 401 ? "Those sign-in details don't match." : `Sign-in failed (${e.message}).`;
+      showLogin(m);
+    } finally { btn.disabled = false; }
+  });
+  $("#logout").addEventListener("click", async () => {
+    try { await api("logout", { method: "POST" }); } catch { /* ignore */ }
+    showLogin("Signed out.");
+  });
+
+  // ── range ─────────────────────────────────────────────────────────────────
+  const state = { range: "30", from: "", to: "", tab: "insights" };
+  function rangeDates() {
+    const today = new Date();
+    const iso = (d) => d.toISOString().slice(0, 10);
+    if (state.range === "custom") return { from: state.from, to: state.to || iso(today) };
+    if (state.range === "all") return { from: "", to: iso(today) };
+    if (state.range === "ytd") return { from: `${today.getFullYear()}-01-01`, to: iso(today) };
+    const d = new Date(today.getTime() - (Number(state.range) - 1) * 86400000);
+    return { from: iso(d), to: iso(today) };
+  }
+  const rangeQs = () => { const r = rangeDates(); return `from=${r.from}&to=${r.to}`; };
+  function paintFilters() {
+    $$("#filters button").forEach((b) => b.classList.toggle("active", b.dataset.range === state.range));
+    const r = rangeDates();
+    $("#from").value = r.from; $("#to").value = r.to;
+  }
+  $$("#filters button").forEach((b) => b.addEventListener("click", () => { state.range = b.dataset.range; paintFilters(); refresh(); }));
+  for (const id of ["from", "to"]) $(`#${id}`).addEventListener("change", () => {
+    state.range = "custom"; state.from = $("#from").value; state.to = $("#to").value; paintFilters(); refresh();
+  });
+
+  // ── tabs ──────────────────────────────────────────────────────────────────
+  const TITLES = { insights: "Insights", inbox: "Inbox", sweeper: "Sweeper" };
+  function setTab(t) {
+    state.tab = TITLES[t] ? t : "insights";
+    $$(".side-nav a").forEach((a) => a.classList.toggle("active", a.dataset.tab === state.tab));
+    for (const k of Object.keys(TITLES)) $(`#tab-${k}`).hidden = k !== state.tab;
+    $("#title").textContent = TITLES[state.tab];
+    $("#filters").hidden = state.tab === "sweeper";
+    refresh();
+  }
+  window.addEventListener("hashchange", () => setTab(location.hash.slice(1)));
+  function refresh() {
+    if (state.tab === "insights") loadInsights();
+    else if (state.tab === "inbox") loadLeads(true);
+    else loadSweeper();
+  }
+
+  // ── tooltip ───────────────────────────────────────────────────────────────
+  const tip = $("#tip");
+  document.addEventListener("mousemove", (e) => {
+    const t = e.target.closest?.("[data-tip]");
+    if (!t) { tip.hidden = true; return; }
+    tip.textContent = t.dataset.tip;
+    tip.hidden = false;
+    tip.style.left = `${Math.min(e.clientX + 12, innerWidth - tip.offsetWidth - 8)}px`;
+    tip.style.top = `${e.clientY - 34}px`;
+  });
+
+  // ── insights ──────────────────────────────────────────────────────────────
+  function stat(label, value, src, gapNote) {
+    return h("div", { class: `card stat${value === "—" ? " gap" : ""}` },
+      h("div", { class: "label", text: label }),
+      h("div", { class: "value", text: value }),
+      h("div", { class: "src", text: `Source: ${src}` }),
+      gapNote ? h("div", { class: "gapnote", text: gapNote }) : null);
+  }
+  function barChart(title, rows, key, fmt, src) {
+    const max = Math.max(0, ...rows.map((r) => r[key] || 0));
+    const nonzero = rows.filter((r) => r[key]);
+    const card = h("div", { class: "card" }, h("h3", { text: title }));
+    if (!nonzero.length) {
+      card.append(h("p", { class: "muted", text: "No data in this range." }), h("div", { class: "src muted", text: `Source: ${src}` }));
+      return card;
+    }
+    const chart = h("div", { class: "chart", role: "img", "aria-label": `${title} by day` });
+    for (const r of rows) {
+      const v = r[key] || 0;
+      chart.append(h("div", { class: `bar${v ? "" : " zero"}`, style: `height:${max ? Math.max(v ? 3 : 0, (v / max) * 100) : 0}%`, "data-tip": `${day(r.day)} · ${fmt(v)}` }));
+    }
+    const table = h("table", {}, h("thead", {}, h("tr", {}, h("th", { text: "Day" }), h("th", { class: "num", text: title }))),
+      h("tbody", {}, nonzero.map((r) => h("tr", {}, h("td", { text: day(r.day) }), h("td", { class: "num", text: fmt(r[key]) })))));
+    card.append(chart,
+      h("div", { class: "chart-axis" }, h("span", { text: day(rows[0].day) }), h("span", { text: `peak ${fmt(max)}` }), h("span", { text: day(rows[rows.length - 1].day) })),
+      h("details", { class: "table-view" }, h("summary", { text: "Table view" }), h("div", { class: "scroll" }, table)),
+      h("div", { class: "src muted", style: "font-size:11px;margin-top:6px", text: `Source: ${src}` }));
+    return card;
+  }
+  function fillDays(daily, from, to) {
+    const by = Object.fromEntries(daily.map((d) => [d.day, d]));
+    const start = from || daily[0]?.day;
+    if (!start) return [];
+    const out = [];
+    let d = new Date(`${start}T00:00:00Z`);
+    const end = new Date(`${to}T00:00:00Z`);
+    let guard = 0;
+    while (d <= end && guard++ < 4000) {
+      const k = d.toISOString().slice(0, 10);
+      out.push(by[k] || { day: k, leads: 0, spend: 0, pickups: 0 });
+      d = new Date(d.getTime() + 86400000);
+    }
+    // Long ranges: roll up into weeks so bars stay readable.
+    if (out.length > 120) {
+      const weeks = [];
+      for (let i = 0; i < out.length; i += 7) {
+        const chunk = out.slice(i, i + 7);
+        weeks.push({ day: chunk[0].day, leads: chunk.reduce((s, x) => s + x.leads, 0), spend: chunk.reduce((s, x) => s + x.spend, 0), pickups: chunk.reduce((s, x) => s + x.pickups, 0) });
+      }
+      return weeks;
+    }
+    return out;
+  }
+
+  let insightsSeq = 0;
+  async function loadInsights() {
+    const el = $("#tab-insights");
+    const seq = ++insightsSeq;
+    el.replaceChildren(h("p", { class: "muted", text: "Loading…" }));
+    let d;
+    try { d = await api(`insights?${rangeQs()}`); } catch (e) { if (seq === insightsSeq && e.status !== 401 && e.status !== 403) el.replaceChildren(h("p", { class: "error", text: `Couldn't load insights: ${e.message}` })); return; }
+    if (seq !== insightsSeq) return; // a newer range was picked while this one loaded
+    const m = d.metrics;
+    const adsGap = d.coverage.ads_latest_day && d.range.to > d.coverage.ads_latest_day
+      ? `Meta ad data stops at ${day(d.coverage.ads_latest_day)}` : null;
+    const dealsGap = d.coverage.deals_latest_day && d.range.to > d.coverage.deals_latest_day
+      ? `Deal log's latest pickup: ${day(d.coverage.deals_latest_day)}` : null;
+    // A range that starts after the deal log's last pickup has no recorded pickups: show a gap, not zero.
+    const dealsUnrecorded = !!d.coverage.deals_latest_day && d.range.from > d.coverage.deals_latest_day;
+    const dv = (v) => (dealsUnrecorded ? "—" : v);
+    const kids = [];
+    if (Object.keys(d.errors || {}).length) {
+      kids.push(h("div", { class: "banner", text: `Some sources didn't answer: ${Object.entries(d.errors).map(([k, v]) => `${k} (${v})`).join("; ")}` }));
+    }
+    if (adsGap || dealsGap) {
+      kids.push(h("div", { class: "banner" }, h("strong", { text: "Data gaps in this range. " }),
+        [adsGap, dealsGap].filter(Boolean).join(" · "), ". Figures after those dates are not recorded, so they show as missing rather than zero."));
+    }
+    kids.push(h("div", { class: "grid" },
+      stat("New leads", int(m.new_leads), "fb_leads · first message", `${int(m.repeat_leads)} repeat sellers`),
+      stat("Active threads", int(m.active_threads), "fb_leads · last message in range"),
+      stat("Conversations started", m.conversations_started == null ? "—" : int(m.conversations_started), "Meta ads · fb_ad_insights_daily", m.conversations_started == null ? "No Meta ad rows in this range" : adsGap),
+      stat("Ad spend", money(m.ad_spend), "Meta ads · fb_ad_insights_daily", m.ad_spend == null ? "No Meta ad rows in this range" : adsGap),
+      stat("Cost / conversation", money(m.cost_per_conversation), "spend ÷ conversations started"),
+      stat("Pickups", dv(int(m.pickups)), "okrb_deals · deal sweep", dealsGap),
+      stat("Buy cost", dv(money(m.buy_cost)), "okrb_deals · price paid", m.avg_buy_cost != null ? `avg ${money(m.avg_buy_cost)} / pickup` : null),
+      stat("Pickup rate", dv(pct(m.pickup_rate)), "pickups ÷ new leads"),
+      stat("Cost / pickup", dv(money(m.cost_per_pickup)), "ad spend ÷ pickups"),
+      stat("Starred deals", int(m.starred_conversions), "fb_leads · ⭐ in FlipPress"),
+      stat("Round-trip miles", dv(int(Math.round(m.round_trip_miles))), "okrb_deals · OSRM route"),
+      stat("Mileage deduction", dv(money(m.mileage_deduction)), "okrb_deals · IRS rate"),
+    ));
+    const days = fillDays(d.daily, d.range.from, d.range.to);
+    kids.push(h("div", { class: "section cols" },
+      barChart("New leads", days, "leads", int, "fb_leads"),
+      barChart("Ad spend", days, "spend", money, "fb_ad_insights_daily"),
+      barChart("Pickups", days, "pickups", int, "okrb_deals"),
+    ));
+
+    // funnel states
+    const order = ["started", "awaiting_photos", "awaiting_price", "negotiating", "secured", "scheduled", "completed", "throwaway", "ghosted"];
+    const total = Object.values(d.funnel_states).reduce((s, x) => s + x, 0);
+    kids.push(h("div", { class: "section cols" },
+      h("div", { class: "card" }, h("h3", { text: "Where this range's new leads are now" }),
+        total ? h("table", {}, h("tbody", {}, order.filter((s) => d.funnel_states[s]).map((s) =>
+          h("tr", {}, h("td", { text: s.replace(/_/g, " ") }), h("td", { class: "num", text: int(d.funnel_states[s]) }), h("td", { class: "num muted", text: pct(d.funnel_states[s] / total) })))))
+          : h("p", { class: "muted", text: "No new leads in this range." }),
+        h("div", { class: "src muted", style: "font-size:11px;margin-top:6px", text: "Source: fb_leads.funnel_state (Messenger ingest classifier)" })),
+      h("div", { class: "card" }, h("h3", { text: "Auto-responder outcomes" }),
+        Object.keys(d.autoresponder_outcomes).length
+          ? h("table", {}, h("tbody", {}, Object.entries(d.autoresponder_outcomes).sort((a, b) => b[1] - a[1]).map(([k, v]) =>
+            h("tr", {}, h("td", { text: k.replace(":", " · ") }), h("td", { class: "num", text: int(v) })))))
+          : h("p", { class: "muted", text: "No composer activity in this range." }),
+        h("div", { class: "src muted", style: "font-size:11px;margin-top:6px", text: "Source: fb_lead_messages (mode · status)" })),
+    ));
+
+    // per ad
+    kids.push(h("div", { class: "section card" }, h("h3", { text: "Ads in this range" }),
+      d.per_ad.length ? h("div", { class: "scroll" }, h("table", {},
+        h("thead", {}, h("tr", {}, h("th", { text: "Ad" }), h("th", { text: "Campaign" }), h("th", { class: "num", text: "Spend" }), h("th", { class: "num", text: "Conversations" }), h("th", { class: "num", text: "$ / conversation" }))),
+        h("tbody", {}, d.per_ad.map((a) => h("tr", {}, h("td", { text: a.ad_name || a.ad_id }), h("td", { text: a.campaign_name || "" }), h("td", { class: "num", text: money(a.spend) }), h("td", { class: "num", text: int(a.conversations) }), h("td", { class: "num", text: a.conversations ? money(a.spend / a.conversations) : "—" }))))))
+        : h("p", { class: "muted", text: adsGap || "No Meta ad rows in this range." }),
+      h("div", { class: "src muted", style: "font-size:11px;margin-top:6px", text: "Source: fb_ad_insights_daily (meta-ads-ingest)" })));
+
+    if (d.ad_funnel_all_time?.length) {
+      kids.push(h("div", { class: "section card" }, h("h3", { text: "Ad return, all time" }),
+        h("div", { class: "scroll" }, h("table", {},
+          h("thead", {}, h("tr", {}, ["Ad", "Spend", "Conversations", "Leads", "Deals", "Deal buy $", "Realized value", "Potential value", "Realized / $1"].map((t, i) => h("th", { class: i ? "num" : "", text: t })))),
+          h("tbody", {}, d.ad_funnel_all_time.map((a) => h("tr", {},
+            h("td", { text: a.ad_name || a.ad_id }), h("td", { class: "num", text: money(a.spend) }), h("td", { class: "num", text: int(a.conversations) }),
+            h("td", { class: "num", text: int(a.leads) }), h("td", { class: "num", text: int(a.deals) }), h("td", { class: "num", text: money(a.deal_buy_usd) }),
+            h("td", { class: "num", text: money(a.realized_value) }), h("td", { class: "num", text: money(a.potential_value) }),
+            h("td", { class: "num", text: a.realized_per_dollar == null ? "—" : `$${Number(a.realized_per_dollar).toFixed(2)}` })))))),
+        h("div", { class: "src muted", style: "font-size:11px;margin-top:6px", text: "Source: okrb_ad_funnel view (ads × leads × deals × bundle buckets). Not filtered by the time range." })));
+    }
+
+    if (!d.ad_funnel_all_time?.length && d.ad_funnel_gap) {
+      kids.push(h("div", { class: "section card" }, h("h3", { text: "Ad return, all time" }),
+        h("p", { class: "gapnote", text: d.ad_funnel_gap })));
+    }
+
+    kids.push(h("div", { class: "section card" }, h("h3", { text: "Pickups in this range" }),
+      d.deals.length ? h("div", { class: "scroll" }, h("table", {},
+        h("thead", {}, h("tr", {}, h("th", { text: "Date" }), h("th", { text: "Seller" }), h("th", { text: "Items" }), h("th", { text: "Where" }), h("th", { class: "num", text: "Paid" }), h("th", { class: "num", text: "Miles" }))),
+        h("tbody", {}, d.deals.map((x) => h("tr", {}, h("td", { text: day(x.deal_date) }), h("td", { text: x.lead_name || "" }), h("td", { text: x.items_desc || "" }), h("td", { text: x.location_text || "" }), h("td", { class: "num", text: money(x.price_usd) }), h("td", { class: "num", text: x.round_trip_miles == null ? "—" : Number(x.round_trip_miles).toFixed(1) }))))))
+        : h("p", { class: "muted", text: dealsGap || "No pickups logged in this range." }),
+      h("div", { class: "src muted", style: "font-size:11px;margin-top:6px", text: "Source: okrb_deals (deal sweep)" })));
+    el.replaceChildren(...kids);
+  }
+
+  // ── inbox ─────────────────────────────────────────────────────────────────
+  const STATES = ["started", "awaiting_photos", "awaiting_price", "negotiating", "secured", "scheduled", "completed", "throwaway", "ghosted"];
+  for (const s of STATES) $("#lead-state").append(h("option", { value: s, text: s.replace(/_/g, " ") }));
+  const inbox = { offset: 0, current: null, next: null };
+  let qTimer;
+  $("#lead-q").addEventListener("input", () => { clearTimeout(qTimer); qTimer = setTimeout(() => loadLeads(true), 300); });
+  $("#lead-state").addEventListener("change", () => loadLeads(true));
+  $("#lead-more").addEventListener("click", () => loadLeads(false));
+  const statePill = (s) => h("span", { class: `pill ${s === "completed" || s === "secured" || s === "scheduled" ? "green" : s === "ghosted" ? "red" : ""}`, text: (s || "").replace(/_/g, " ") });
+
+  let leadsSeq = 0;
+  async function loadLeads(reset) {
+    const seq = reset ? ++leadsSeq : leadsSeq;
+    if (reset) { inbox.offset = 0; $("#lead-list").replaceChildren(); }
+    const qs = `${rangeQs()}&limit=60&offset=${inbox.offset}&state=${encodeURIComponent($("#lead-state").value)}&q=${encodeURIComponent($("#lead-q").value)}`;
+    let d;
+    try { d = await api(`leads?${qs}`); } catch (e) { if (seq === leadsSeq && e.status !== 401 && e.status !== 403) $("#lead-list").append(h("li", { class: "pad error", text: e.message })); return; }
+    if (seq !== leadsSeq) return;
+    inbox.offset += d.leads.length;
+    $("#lead-more").hidden = d.leads.length < 60;
+    if (reset && !d.leads.length) $("#lead-list").append(h("li", { class: "pad muted", text: "No conversations in this range." }));
+    for (const l of d.leads) {
+      const b = h("button", { type: "button", "data-thread": l.thread_id || "", onclick: () => openThread(l.thread_id, b) },
+        h("span", { class: "row1" }, h("span", { text: l.name || "Unknown" }), h("time", { datetime: l.last_message_at || "", text: ago(l.last_message_at) })),
+        h("span", { class: "row2" }, statePill(l.funnel_state),
+          l.window_open ? h("span", { class: "pill blue", text: "reply window open" }) : null,
+          l.gate_state && l.gate_state !== "none" ? h("span", { class: "pill yellow", text: l.gate_state.replace(/_/g, " ") }) : null,
+          l.is_converted ? h("span", { class: "pill green", text: "⭐ deal" }) : null,
+          l.last_media_at ? h("span", { class: "pill", text: "📷 photos" }) : null));
+      if (!l.thread_id) b.disabled = true;
+      $("#lead-list").append(h("li", {}, b));
+    }
+  }
+
+  function renderAttachment(a) {
+    if (a.type === "image" || a.type === "sticker") {
+      return h("a", { href: a.url || a.preview, target: "_blank", rel: "noopener noreferrer" },
+        h("img", { src: a.preview || a.url, alt: a.name || "photo", loading: "lazy", referrerpolicy: "no-referrer" }));
+    }
+    if (a.type === "video" && a.url) return h("video", { src: a.url, controls: true, preload: "metadata", poster: a.preview || null });
+    if (a.url) return h("a", { href: a.url, target: "_blank", rel: "noopener noreferrer", class: "pill", text: a.name || a.type });
+    return h("span", { class: "pill", text: a.name || a.type });
+  }
+  function renderMsg(m) {
+    return h("div", { class: `msg${m.from_page ? " page" : ""}` },
+      m.text ? h("div", { class: "bubble", text: m.text }) : null,
+      m.attachments.length ? h("div", { class: "atts" }, m.attachments.map(renderAttachment)) : null,
+      h("div", { class: "meta", text: `${m.from_page ? "Oklahoma Retro Buys" : m.from_name || ""} · ${dt(m.at)}` }));
+  }
+
+  async function openThread(threadId, btn) {
+    if (!threadId) return;
+    $$("#lead-list button.active").forEach((x) => x.classList.remove("active"));
+    btn?.classList.add("active");
+    inbox.current = threadId;
+    const box = $("#thread");
+    box.replaceChildren(h("p", { class: "muted pad", text: "Loading conversation…" }));
+    let d;
+    try { d = await api(`thread?id=${encodeURIComponent(threadId)}`); } catch (e) { if (e.status !== 401 && e.status !== 403) box.replaceChildren(h("p", { class: "error pad", text: `Couldn't load: ${e.message}` })); return; }
+    if (inbox.current !== threadId) return;
+    inbox.next = d.next;
+    const msgs = h("div", { class: "msgs" });
+    const older = h("button", { class: "btn btn-ghost", type: "button", style: "align-self:center", text: "Load older messages", onclick: loadOlder });
+    if (d.next) msgs.append(older);
+    for (const m of [...d.messages].reverse()) msgs.append(renderMsg(m));
+    const l = d.lead;
+    const head = h("div", { class: "thread-head" },
+      h("div", {}, h("h3", { text: l.name || "Unknown" }),
+        h("div", { class: "row2", style: "display:flex;gap:6px;flex-wrap:wrap;margin-top:4px" }, statePill(l.funnel_state),
+          l.gate_state && l.gate_state !== "none" ? h("span", { class: "pill yellow", text: l.gate_state.replace(/_/g, " ") }) : null,
+          l.agreed_price_usd != null ? h("span", { class: "pill", text: `agreed ${money(l.agreed_price_usd)}` }) : null,
+          l.meet_at ? h("span", { class: "pill", text: `meet ${dt(l.meet_at)}` }) : null,
+          l.meet_spot ? h("span", { class: "pill", text: l.meet_spot }) : null)),
+      h("span", { class: `pill ${d.window.open ? "blue" : ""}`, text: d.window.open ? `Reply window open until ${dt(d.window.closes_at)}` : "Reply window closed (24h after their last message)" }));
+    const ta = h("textarea", { placeholder: d.window.open ? "Write a reply as Oklahoma Retro Buys…" : "The 24-hour reply window is closed for this thread.", disabled: !d.window.open, maxlength: "2000" });
+    const note = h("span", { class: "note", text: d.window.open ? "Sends from the Page over Messenger (standard 24-hour response)." : "Meta only allows a Page reply within 24 hours of the person's last message." });
+    const send = h("button", { class: "btn btn-red", type: "button", disabled: !d.window.open, text: "Send reply" });
+    send.addEventListener("click", async () => {
+      const text = ta.value.trim();
+      if (!text) return;
+      send.disabled = true;
+      try {
+        const r = await api("reply", { method: "POST", body: JSON.stringify({ thread_id: threadId, text }) });
+        if (r.sent) { ta.value = ""; note.textContent = "Sent."; openThread(threadId, btn); }
+        else note.textContent = `Not sent: ${r.error || "unknown"}`;
+      } catch (e) {
+        note.textContent = e.body?.error === "window_closed" ? "Not sent: the 24-hour window has closed." : `Not sent: ${e.message}`;
+      } finally { send.disabled = false; }
+    });
+    box.replaceChildren(head, msgs, h("div", { class: "composer" }, ta, h("div", { class: "row" }, note, send)));
+    msgs.scrollTop = msgs.scrollHeight;
+
+    async function loadOlder() {
+      if (!inbox.next) return;
+      older.disabled = true;
+      try {
+        const o = await api(`thread?id=${encodeURIComponent(threadId)}&after=${encodeURIComponent(inbox.next)}`);
+        inbox.next = o.next;
+        const prevH = msgs.scrollHeight;
+        const frag = document.createDocumentFragment();
+        for (const m of [...o.messages].reverse()) frag.append(renderMsg(m));
+        older.after(frag);
+        if (!o.next) older.remove();
+        msgs.scrollTop = msgs.scrollHeight - prevH;
+      } finally { older.disabled = false; }
+    }
+  }
+
+  // ── sweeper ───────────────────────────────────────────────────────────────
+  async function loadSweeper() {
+    const el = $("#tab-sweeper");
+    el.replaceChildren(h("p", { class: "muted", text: "Loading…" }));
+    let d;
+    try { d = await api("sweeper"); } catch (e) { if (e.status !== 401 && e.status !== 403) el.replaceChildren(h("p", { class: "error", text: `Couldn't load: ${e.message}` })); return; }
+    const s = d.settings || {};
+    const snap = d.snapshot && !d.snapshot.error ? d.snapshot : null;
+    const kids = [];
+    if (Object.keys(d.errors || {}).length) kids.push(h("div", { class: "banner", text: `Some sources didn't answer: ${Object.keys(d.errors).join(", ")}` }));
+    const live = snap?.live_mode?.okrb;
+    kids.push(h("div", { class: "grid" },
+      stat("Kill switch", s.kill_switch == null ? "—" : s.kill_switch ? "ON (no sends)" : "off", "okrb_funnel_settings"),
+      stat("Global rung", s.global_rung == null ? "—" : String(s.global_rung), "okrb_funnel_settings", "0 shadow · 1 suggest · 2 auto-safe · 3 full"),
+      stat("Daily send cap", s.daily_send_cap == null ? "—" : int(s.daily_send_cap), "okrb_funnel_settings"),
+      stat("Composer LIVE_MODE", live == null ? "—" : live ? "live" : "dark", "Mac snapshot · LIVE_MODE", snap ? `snapshot ${dt(snap.received_at)}` : "No snapshot pushed from the Mac yet"),
+      stat("Ball in our court", int(d.court.length), "fb_leads.gate_state ≠ none"),
+    ));
+
+    if (snap?.loops) {
+      kids.push(h("div", { class: "section card" }, h("h3", { text: "Sweeper loops on the Mac" }),
+        h("table", {}, h("thead", {}, h("tr", {}, h("th", { text: "Loop" }), h("th", { text: "Running" }), h("th", { text: "Last log line" }), h("th", { text: "Log updated" }))),
+          h("tbody", {}, snap.loops.map((x) => h("tr", {}, h("td", { text: x.name }), h("td", {}, h("span", { class: `pill ${x.running ? "green" : "red"}`, text: x.running ? "yes" : "no" })), h("td", { text: x.last_line || "" }), h("td", { text: dt(x.log_mtime) }))))),
+        h("div", { class: "src muted", style: "font-size:11px;margin-top:6px", text: `Source: tmux sessions + tools/okrb-composer/*.log, pushed ${dt(snap.received_at)}` })));
+    } else {
+      kids.push(h("div", { class: "section banner", text: "Sweeper loop status and logs come from the Mac that runs them. No snapshot has been pushed yet — run admin/tools/push-sweeper-status.mjs on the Mac." }));
+    }
+
+    kids.push(h("div", { class: "section cols" },
+      h("div", { class: "card" }, h("h3", { text: "Ball in our court" }),
+        d.court.length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", { text: "Seller" }), h("th", { text: "Owed" }), h("th", { text: "Last message" }))),
+          h("tbody", {}, d.court.map((c) => h("tr", {}, h("td", {}, c.thread_id ? h("a", { href: "#inbox", onclick: () => setTimeout(() => openThread(c.thread_id), 50), text: c.name || "Unknown" }) : c.name || "Unknown"),
+            h("td", {}, h("span", { class: "pill yellow", text: c.gate_state.replace(/_/g, " ") })), h("td", { text: dt(c.last_inbound_at) })))))
+          : h("p", { class: "muted", text: "Nothing owed." }),
+        h("div", { class: "src muted", style: "font-size:11px;margin-top:6px", text: "Source: fb_leads.gate_state (court sweep)" })),
+      h("div", { class: "card" }, h("h3", { text: "Re-engagement nudges" }),
+        d.nudges.length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", { text: "Seller" }), h("th", { text: "Reason" }), h("th", { text: "Last nudge" }))),
+          h("tbody", {}, d.nudges.map((n) => h("tr", {}, h("td", { text: n.name || "" }), h("td", { text: n.nudge_reason || "" }), h("td", { text: dt(n.last_nudge_at) })))))
+          : h("p", { class: "muted", text: "No nudges recorded." }),
+        h("div", { class: "src muted", style: "font-size:11px;margin-top:6px", text: "Source: fb_leads.last_nudge_at (nudge sweep)" }))));
+
+    kids.push(h("div", { class: "section card" }, h("h3", { text: "Composer outcomes (latest 60)" }),
+      d.outcomes.length ? h("div", { class: "scroll" }, h("table", {},
+        h("thead", {}, h("tr", {}, ["When", "Seller", "Mode", "Status", "Code", "State", "Text"].map((t) => h("th", { text: t })))),
+        h("tbody", {}, d.outcomes.map((o) => h("tr", {}, h("td", { text: dt(o.created_at) }), h("td", { text: o.lead?.name || o.psid }),
+          h("td", {}, h("span", { class: `pill ${o.mode === "live" ? "blue" : ""}`, text: o.mode })),
+          h("td", {}, h("span", { class: `pill ${o.status === "sent" ? "green" : o.status === "blocked" ? "red" : o.status === "gated" ? "yellow" : ""}`, text: o.status })),
+          h("td", { text: [o.shortcut_code, o.gate ? `gate ${o.gate}` : null].filter(Boolean).join(" · ") }), h("td", { text: o.funnel_state_at || "" }),
+          h("td", { text: (o.text || "").slice(0, 160) }))))))
+        : h("p", { class: "muted", text: "No composer outcomes recorded." }),
+      h("div", { class: "src muted", style: "font-size:11px;margin-top:6px", text: "Source: fb_lead_messages (meta-messenger-send log)" })));
+
+    kids.push(h("div", { class: "section card" }, h("h3", { text: "Deal sweep — latest logged pickups" }),
+      d.deals.length ? h("div", { class: "scroll" }, h("table", {},
+        h("thead", {}, h("tr", {}, ["Logged", "Deal date", "Seller", "Paid", "Miles", "Confidence", "Notes"].map((t) => h("th", { text: t })))),
+        h("tbody", {}, d.deals.map((x) => h("tr", {}, h("td", { text: dt(x.created_at) }), h("td", { text: day(x.deal_date) }), h("td", { text: x.lead_name || "" }),
+          h("td", { class: "num", text: money(x.price_usd) }), h("td", { class: "num", text: x.round_trip_miles == null ? "—" : Number(x.round_trip_miles).toFixed(1) }),
+          h("td", { text: x.extract_confidence || "" }), h("td", { text: (x.notes || "").slice(0, 140) }))))))
+        : h("p", { class: "muted", text: "No deals logged." }),
+      h("div", { class: "src muted", style: "font-size:11px;margin-top:6px", text: "Source: okrb_deals (deal sweep)" })));
+
+    if (snap?.logs) {
+      kids.push(h("div", { class: "section" }, h("h3", { style: "font-size:17px;margin-bottom:10px", text: "Logs (tail)" }),
+        h("div", { class: "cols" }, Object.entries(snap.logs).map(([name, text]) => h("div", { class: "card" }, h("h3", { text: name }), h("pre", { class: "log", text: text || "(empty)" }))))));
+    }
+    el.replaceChildren(...kids);
+  }
+
+  // ── boot ──────────────────────────────────────────────────────────────────
+  async function start() {
+    try { await api("me"); } catch { return; }
+    $("#login").hidden = true;
+    $("#app").hidden = false;
+    paintFilters();
+    setTab(location.hash.slice(1) || "insights");
+  }
+  start().catch(() => showLogin(""));
+})();
