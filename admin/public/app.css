@@ -147,6 +147,19 @@ pre.log { background: #1e1a16; color: #efe7da; font-size: 12px; padding: 12px; b
   .inbox-list { max-height: 45vh; }
   .msgs { max-height: 60vh; }
 }
+
+/* Persistent shadow proposals live alongside their corresponding Messenger turns. */
+.shadow-reply { align-self: flex-end; width: min(600px, 94%); border: 2px dotted #b88d32; border-radius: 16px; padding: 12px 14px; background: #fffaf0; margin: 6px 0; }
+.shadow-reply.status-declined { border-color: #aaa49b; background: #f5f2ed; }
+.shadow-reply.status-sent { border-color: #368350; background: #f0faf2; }
+.shadow-reply.status-failed, .shadow-reply.status-uncertain { border-color: var(--red-dark); }
+.review-heading, .review-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.review-heading time { font-size: 11px; color: var(--muted); }
+.shadow-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 9px 0; }
+.shadow-reply .note { font-size: 12px; color: var(--muted); margin-top: 8px; }
+.review-editor textarea, .review-editor select { width: 100%; border: 1px solid var(--line); border-radius: 10px; padding: 9px; background: var(--surface); margin: 8px 0; font: inherit; }
+.review-editor textarea { min-height: 100px; resize: vertical; }
+.shadow-reply details { margin: 8px 0; font-size: 13px; }
 /* Dedicated Leads & Funnel page; its only entry is the Insights button. */
 .funnel-lead { padding: 14px 0; border-bottom: 1px solid var(--line); }
 .funnel-lead .row { flex-wrap: wrap; gap: 10px; }

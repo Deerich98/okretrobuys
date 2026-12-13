@@ -365,49 +365,143 @@ async function thread(gate, url) {
   return json(200, {
     lead,
     messages,
+    review: await reviewRpc(gate, { p_psid: lead.psid, p_action: "list" }),
     next: d.paging?.next ? d.paging?.cursors?.after || null : null,
     window: win,
   }, { "set-cookie": gate.setCookies });
 }
 
+async function reviewRpc(gate, args) {
+  const r = await fetch(`${env("SUPABASE_URL")}/rest/v1/rpc/okrb_review_action`, {
+    method: "POST", headers: { apikey: env("SUPABASE_ANON_KEY"), Authorization: `Bearer ${gate.token}`, "content-type": "application/json" },
+    body: JSON.stringify(args), signal: AbortSignal.timeout(12000),
+  });
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.message || `review ${r.status}`);
+  return d;
+}
+
 async function reply(gate, req) {
-  if (!sameOriginWrite(req)) return json(403, { error: "bad_origin" }, { "set-cookie": gate.setCookies });
+  if (!sameOriginWrite(req)) return json(403, { error: "bad_origin" });
   let body;
   try { body = await req.json(); } catch { return json(400, { error: "bad_json" }); }
-  const threadId = String(body?.thread_id || "");
-  const text = String(body?.text || "").trim();
-  const dryRun = body?.dry_run === true;
-  if (!text) return json(400, { error: "empty" }, { "set-cookie": gate.setCookies });
-  if (text.length > 2000) return json(400, { error: "too_long" }, { "set-cookie": gate.setCookies });
-  const lead = await leadForThread(gate, threadId);
-  if (!lead) return json(404, { error: "thread_not_found" }, { "set-cookie": gate.setCookies });
-  const pageId = env("OKRB_PAGE_ID");
+  const result = await deliverReply(gate, String(body?.thread_id || ""), String(body?.text || "").trim(), body?.dry_run === true);
+  return json(result.status, result.body, { "set-cookie": gate.setCookies });
+}
 
-  // Re-read the live thread right before the send: the 24h window and the recipient both come from Meta.
-  const head = await graph(`${threadId}`, { fields: "participants" });
+// Shared by manual replies and approved drafts. A thread-level claim serializes both paths.
+async function deliverReply(gate, threadId, text, dryRun = false, review = null) {
+  const fail = (status, error, extra = {}) => ({ status, body: { ok: false, sent: false, error, ...extra } });
+  if (!text || text.length > 2000) return fail(400, "invalid_text");
+  const lead = await leadForThread(gate, threadId);
+  if (!lead) return fail(404, "thread_not_found");
+  const pageId = env("OKRB_PAGE_ID");
+  const head = await graph(threadId, { fields: "participants" });
   const recipient = (head.participants?.data || []).find((p) => p.id !== pageId);
-  if (!recipient || recipient.id !== lead.psid) {
-    return json(409, { error: "recipient_mismatch", sent: false }, { "set-cookie": gate.setCookies });
-  }
+  if (!recipient || recipient.id !== lead.psid) return fail(409, "recipient_mismatch");
   const recent = await graph(`${threadId}/messages`, { fields: "id,created_time,from", limit: "25" });
-  const win = windowFrom((recent.data || []).map((m) => shapeMessage(m, pageId)));
-  if (!win.open) {
-    return json(409, { error: "window_closed", sent: false, window: win }, { "set-cookie": gate.setCookies });
+  const messages = (recent.data || []).map((m) => shapeMessage(m, pageId));
+  const win = windowFrom(messages);
+  if (!win.open) return fail(409, "window_closed", { window: win });
+  if (review && messages.some((m) => Date.parse(m.at) > Date.parse(review.created_at))) {
+    return fail(409, "thread_changed_refresh");
   }
-  const payload = { recipient: { id: recipient.id }, messaging_type: "RESPONSE", message: { text } };
-  if (dryRun) {
-    return json(200, { ok: true, sent: false, dry_run: true, would_send: { to: lead.name, psid: recipient.id, messaging_type: "RESPONSE", chars: text.length }, window: win }, { "set-cookie": gate.setCookies });
+  if (dryRun) return { status: 200, body: { ok: true, sent: false, dry_run: true, window: win } };
+  const claim = review || await reviewRpc(gate, { p_psid: lead.psid, p_action: "manual_claim" });
+  let posted = false;
+  let finished = false;
+  try {
+    posted = true;
+    const r = await fetch(`${GRAPH}/${pageId}/messages?access_token=${encodeURIComponent(env("OKRB_PAGE_TOKEN"))}`, {
+      method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(15000),
+      body: JSON.stringify({ recipient: { id: recipient.id }, messaging_type: "RESPONSE", message: { text } }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (d.error) { posted = false; return fail(502, d.error.message || "messenger_rejected"); }
+    if (!r.ok || !d.message_id) return fail(502, "delivery_unconfirmed", { uncertain: true });
+    if (!review) {
+      try {
+        await reviewRpc(gate, { p_psid: lead.psid, p_action: "manual_finish", p_token: claim.token, p_message_id: d.message_id });
+        finished = true;
+      } catch {
+        return { status: 200, body: { ok: true, sent: true, message_id: d.message_id, window: win,
+          warning: "Sent, but review history could not be updated. Do not resend; this thread is locked for reconciliation." } };
+      }
+    }
+    return { status: 200, body: { ok: true, sent: true, message_id: d.message_id, window: win } };
+  } catch {
+    return fail(502, "delivery_unconfirmed_do_not_resend", { uncertain: posted });
+  } finally {
+    // A network failure after POST is ambiguous. Keep the manual claim locked to prevent duplicates.
+    if (!review && !finished && !posted) await reviewRpc(gate, { p_psid: lead.psid, p_action: "manual_finish", p_token: claim.token });
   }
-  const r = await fetch(`${GRAPH}/${pageId}/messages?access_token=${encodeURIComponent(env("OKRB_PAGE_TOKEN"))}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(payload),
+}
+
+async function kickQueue(gate, req, lead, draft) {
+  const r = await fetch(new URL("/.netlify/functions/send-reviewed-background", req.url), {
+    method: "POST", headers: { "content-type": "application/json", "x-okrb-admin": "1",
+      Origin: new URL(req.url).origin, Cookie: `${AT}=${encodeURIComponent(gate.token)}` },
+    body: JSON.stringify({ psid: lead.psid, id: draft.id }), signal: AbortSignal.timeout(12000),
   });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok || d.error) {
-    return json(502, { ok: false, sent: false, error: d?.error?.message || `graph ${r.status}` }, { "set-cookie": gate.setCookies });
+  if (!r.ok) throw new Error("queue_worker_unavailable");
+}
+
+async function reviewAction(gate, req) {
+  if (!sameOriginWrite(req)) return json(403, { error: "bad_origin" });
+  let body;
+  try { body = await req.json(); } catch { return json(400, { error: "bad_json" }); }
+  if (!["edit", "pause", "approve", "decline", "coach", "resume"].includes(body.action)) return json(400, { error: "invalid_action" });
+  const lead = await leadForThread(gate, String(body.thread_id || ""));
+  if (!lead) return json(404, { error: "thread_not_found" });
+  const list = await reviewRpc(gate, { p_psid: lead.psid, p_action: "list" });
+  const draft = list.drafts.find((d) => String(d.id) === String(body.id));
+  if (!draft) return json(404, { error: "draft_not_found" });
+  let context = null;
+  if (body.action === "coach") {
+    // Fetch the anchored history on the server; never trust browser-supplied thread content.
+    const messages = [];
+    let after = "";
+    for (let n = 0; n < 25; n++) {
+      const d = await graph(`${lead.thread_id}/messages`, {
+        fields: "id,created_time,from,message,attachments{id,mime_type,name,image_data,video_data,file_url},sticker,shares{link,name,description,template}",
+        limit: "40", after,
+      });
+      messages.push(...(d.data || []).map((m) => shapeMessage(m, env("OKRB_PAGE_ID")))
+        .filter((m) => Date.parse(m.at) <= Date.parse(draft.created_at)));
+      if (!d.paging?.next) break;
+      after = d.paging?.cursors?.after;
+      if (!after || n === 24) return json(422, { error: "thread_history_too_long_to_capture" });
+    }
+    context = { lead, proposal: draft, messages: messages.reverse(), anchored_at: draft.created_at };
   }
-  return json(200, { ok: true, sent: true, message_id: d.message_id || null, window: win }, { "set-cookie": gate.setCookies });
+  let result;
+  try {
+    result = body.action === "resume" ? draft : await reviewRpc(gate, {
+      p_psid: lead.psid, p_action: body.action, p_id: draft.id, p_version: body.version,
+      p_text: body.text ?? null, p_context: context, p_scope: body.scope || "general",
+    });
+  } catch (e) { return json(409, { error: e.message }); }
+  if (["approve", "resume"].includes(body.action) && result.status === "queued") {
+    try { await kickQueue(gate, req, lead, result); }
+    catch { return json(503, { error: "Saved in queue, but sender did not start. Use Resume sending.", queued: true }); }
+  }
+  return json(200, { ok: true, result }, { "set-cookie": gate.setCookies });
+}
+
+async function sendReviewed(gate, psid, id) {
+  // Each background invocation waits for the durable due time, including retry invocations.
+  const list = await reviewRpc(gate, { p_psid: psid, p_action: "list" });
+  const queued = list.drafts.find((d) => String(d.id) === String(id) && d.status === "queued");
+  if (!queued) return;
+  await new Promise((resolve) => setTimeout(resolve, Math.max(0, Date.parse(queued.send_after) - Date.now()) + 100));
+  const draft = await reviewRpc(gate, { p_psid: psid, p_id: id, p_action: "claim" });
+  if (!draft) return;
+  let outcome;
+  try { outcome = await deliverReply(gate, draft.thread_id, draft.text, false, draft); }
+  catch { outcome = { body: { error: "Could not check the conversation; nothing sent." } }; }
+  await reviewRpc(gate, { p_psid: psid, p_id: id, p_action: "finish", p_token: draft.token,
+    p_scope: outcome.body.sent ? "sent" : outcome.body.uncertain ? "uncertain" : outcome.body.error === "thread_changed_refresh" ? "declined" : "failed",
+    p_message_id: outcome.body.message_id || null, p_text: outcome.body.error || "Approved reply sent." });
 }
 
 async function sweeper(gate) {
@@ -480,6 +574,12 @@ export default async (req) => {
     if (route === "leads" && req.method === "GET") return await leads(gate, url);
     if (route === "thread" && req.method === "GET") return await thread(gate, url);
     if (route === "reply" && req.method === "POST") return await reply(gate, req);
+    if (route === "reviews" && req.method === "GET") {
+      const lead = await leadForThread(gate, url.searchParams.get("id") || "");
+      if (!lead) return json(404, { error: "thread_not_found" });
+      return json(200, await reviewRpc(gate, { p_psid: lead.psid, p_action: "list" }), { "set-cookie": gate.setCookies });
+    }
+    if (route === "review" && req.method === "POST") return await reviewAction(gate, req);
     if (route === "sweeper" && req.method === "GET") return await sweeper(gate);
     return json(404, { error: "not_found" }, { "set-cookie": gate.setCookies });
   } catch (e) {
@@ -489,3 +589,5 @@ export default async (req) => {
 };
 
 export const config = { path: "/api/*" };
+
+export { requireOwner, sameOriginWrite, sendReviewed };

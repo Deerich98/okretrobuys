@@ -332,8 +332,94 @@
       h("div", { class: "meta", text: `${m.from_page ? "Oklahoma Retro Buys" : m.from_name || ""} · ${dt(m.at)}` }));
   }
 
+  let reviewPoll;
+  function renderReview(draft, threadId, windowOpen, coaching, refresh) {
+    const card = h("article", { class: `shadow-reply status-${draft.status}`, "data-review": draft.id });
+    const note = h("p", { class: "note", role: "status" });
+    const editor = h("div", { class: "review-editor" });
+    const body = h("div", { class: "shadow-text", text: draft.text });
+    const status = h("span", { class: "pill", text: draft.status === "pending" ? "Awaiting approval" : draft.status });
+    const actions = h("div", { class: "review-actions" });
+    const canChange = ["pending", "queued", "failed"].includes(draft.status);
+    let busy = false;
+    async function act(action, extra = {}) {
+      if (busy) return null;
+      busy = true;
+      $$("button", actions).forEach((b) => { b.disabled = true; });
+      note.textContent = "Saving…";
+      try {
+        const r = await api("review", { method: "POST", body: JSON.stringify({ thread_id: threadId, id: draft.id, version: draft.version, action, ...extra }) });
+        note.textContent = "Saved.";
+        return r.result;
+      } catch (e) {
+        note.textContent = e.message;
+        return null;
+      } finally {
+        busy = false;
+        $$("button", actions).forEach((b) => { b.disabled = false; });
+      }
+    }
+    if (canChange) {
+      if (draft.status !== "queued") actions.append(h("button", { class: "btn btn-red", type: "button", disabled: !windowOpen, text: "Approve", onclick: async () => {
+        if (await act("approve")) refresh();
+      } }));
+      actions.append(h("button", { class: "btn btn-ghost", type: "button", text: "Decline", onclick: async () => {
+        if (await act("decline")) refresh();
+      } }));
+      actions.append(h("button", { class: "btn btn-ghost", type: "button", text: "✎", title: "Edit this reply only", "aria-label": "Edit this reply only", onclick: async () => {
+        if (draft.status === "queued") {
+          const paused = await act("pause");
+          if (!paused) return;
+          Object.assign(draft, paused);
+          status.textContent = "Awaiting approval";
+        }
+        card.dataset.editing = "true";
+        const ta = h("textarea", { maxlength: "2000", "aria-label": "Reply wording" });
+        ta.value = draft.text;
+        editor.replaceChildren(h("p", { class: "note", text: "One-off edit. Sending is paused; save, then approve when ready." }), ta,
+          h("div", { class: "review-actions" },
+            h("button", { class: "btn btn-red", type: "button", text: "Save edit", onclick: async () => {
+              if (await act("edit", { text: ta.value })) { delete card.dataset.editing; refresh(); }
+            } }), h("button", { class: "btn btn-ghost", type: "button", text: "Cancel", onclick: () => { delete card.dataset.editing; refresh(); } })));
+        ta.focus();
+      } }));
+    }
+    actions.append(h("button", { class: "btn btn-ghost", type: "button", text: "Coach", onclick: async () => {
+      if (draft.status === "queued") {
+        const paused = await act("pause");
+        if (!paused) return;
+        Object.assign(draft, paused);
+        status.textContent = "Awaiting approval";
+      }
+      card.dataset.editing = "true";
+      const ta = h("textarea", { maxlength: "8000", placeholder: "What angle, wording, style, or business rule should guide this answer?", "aria-label": "Coaching direction" });
+      const scope = h("select", { "aria-label": "Coaching applies to" },
+        h("option", { value: "general", text: "Similar situations in future threads" }),
+        h("option", { value: "answer", text: "This answer in this thread" }));
+      editor.replaceChildren(h("p", { class: "note", text: "Uses this proposal and all preceding messages and pictures. Newer coaching supersedes conflicting older guidance. Saving coaching does not send a reply." }), scope, ta,
+        h("div", { class: "review-actions" },
+          h("button", { class: "btn btn-red", type: "button", text: "Save coaching", onclick: async () => {
+            if (await act("coach", { text: ta.value, scope: scope.value })) { delete card.dataset.editing; refresh(); }
+          } }), h("button", { class: "btn btn-ghost", type: "button", text: "Cancel", onclick: () => { delete card.dataset.editing; refresh(); } })));
+      ta.focus();
+    } }));
+    if (draft.status === "queued") {
+      note.textContent = `Queued to send ${dt(draft.send_after)}. Pencil pauses sending; Decline cancels it.`;
+      if (Date.now() > Date.parse(draft.send_after) + 60000) actions.append(h("button", { class: "btn btn-ghost", type: "button", text: "Resume sending", onclick: async () => { if (await act("resume")) refresh(); } }));
+    } else if (["sending", "uncertain"].includes(draft.status)) {
+      note.textContent = draft.status === "sending" ? "Sending…" : "Delivery could not be confirmed. Check Messenger before sending anything else.";
+    } else if (draft.detail) note.textContent = draft.detail;
+    card.append(h("div", { class: "review-heading" }, h("strong", { text: "Shadow reply" }), status, h("time", { text: dt(draft.created_at) })), body);
+    if (draft.text !== draft.original_text) card.append(h("details", {}, h("summary", { text: "Original proposal" }), h("p", { class: "shadow-text", text: draft.original_text })));
+    const lessons = coaching.filter((c) => String(c.review_id) === String(draft.id));
+    if (lessons.length) card.append(h("details", {}, h("summary", { text: `Coaching (${lessons.length})` }), lessons.map((c) => h("p", { class: "shadow-text", text: `${dt(c.created_at)} · ${c.scope === "general" ? "Similar situations" : "This answer"}\n${c.instruction}` }))));
+    card.append(actions, editor, note);
+    return card;
+  }
+
   async function openThread(threadId, btn) {
     if (!threadId) return;
+    clearTimeout(reviewPoll);
     $$("#lead-list button.active").forEach((x) => x.classList.remove("active"));
     btn?.classList.add("active");
     inbox.current = threadId;
@@ -346,7 +432,11 @@
     const msgs = h("div", { class: "msgs" });
     const older = h("button", { class: "btn btn-ghost", type: "button", style: "align-self:center", text: "Load older messages", onclick: loadOlder });
     if (d.next) msgs.append(older);
-    for (const m of [...d.messages].reverse()) msgs.append(renderMsg(m));
+    const timeline = [
+      ...d.messages.map((m) => ({ at: m.at, render: () => renderMsg(m) })),
+      ...d.review.drafts.map((r) => ({ at: r.created_at, render: () => renderReview(r, threadId, d.window.open, d.review.coaching, refreshReviews) })),
+    ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    for (const item of timeline) msgs.append(item.render());
     const l = d.lead;
     const head = h("div", { class: "thread-head" },
       h("div", {}, h("h3", { text: l.name || "Unknown" }),
@@ -358,21 +448,44 @@
       h("span", { class: `pill ${d.window.open ? "blue" : ""}`, text: d.window.open ? `Reply window open until ${dt(d.window.closes_at)}` : "Reply window closed (24h after their last message)" }));
     const ta = h("textarea", { placeholder: d.window.open ? "Write a reply as Oklahoma Retro Buys…" : "The 24-hour reply window is closed for this thread.", disabled: !d.window.open, maxlength: "2000" });
     const note = h("span", { class: "note", text: d.window.open ? "Sends from the Page over Messenger (standard 24-hour response)." : "Meta only allows a Page reply within 24 hours of the person's last message." });
-    const send = h("button", { class: "btn btn-red", type: "button", disabled: !d.window.open, text: "Send reply" });
+    if (d.review.sending) note.textContent = "A reply is sending or awaiting delivery reconciliation. Check Messenger before sending another.";
+    const send = h("button", { class: "btn btn-red", type: "button", disabled: !d.window.open || d.review.sending, text: "Send reply" });
     send.addEventListener("click", async () => {
       const text = ta.value.trim();
       if (!text) return;
       send.disabled = true;
       try {
         const r = await api("reply", { method: "POST", body: JSON.stringify({ thread_id: threadId, text }) });
-        if (r.sent) { ta.value = ""; note.textContent = "Sent."; openThread(threadId, btn); }
+        if (r.sent) { ta.value = ""; note.textContent = r.warning || "Sent."; if (!r.warning) openThread(threadId, btn); }
         else note.textContent = `Not sent: ${r.error || "unknown"}`;
       } catch (e) {
-        note.textContent = e.body?.error === "window_closed" ? "Not sent: the 24-hour window has closed." : `Not sent: ${e.message}`;
+        note.textContent = e.body?.uncertain ? "Delivery unconfirmed. Check Messenger before resending." : e.body?.error === "window_closed" ? "Not sent: the 24-hour window has closed." : `Not sent: ${e.message}`;
       } finally { send.disabled = false; }
     });
     box.replaceChildren(head, msgs, h("div", { class: "composer" }, ta, h("div", { class: "row" }, note, send)));
     msgs.scrollTop = msgs.scrollHeight;
+    scheduleReviews(d.review);
+    function scheduleReviews(review) {
+      clearTimeout(reviewPoll);
+      // Poll only while a proposal is actually queued/sending. No background work while the replier is off.
+      if (review.drafts.some((r) => ["queued", "sending"].includes(r.status))) reviewPoll = setTimeout(refreshReviews, 3000);
+    }
+    async function refreshReviews() {
+      if (inbox.current !== threadId || !box.isConnected) return;
+      try {
+        const review = await api(`reviews?id=${encodeURIComponent(threadId)}`);
+        if (inbox.current !== threadId) return;
+        for (const draft of review.drafts) {
+          const old = $$("[data-review]", msgs).find((x) => x.dataset.review === String(draft.id));
+          if (old?.dataset.editing) continue;
+          const card = renderReview(draft, threadId, Date.now() < Date.parse(d.window.closes_at), review.coaching, refreshReviews);
+          if (old) old.replaceWith(card); else msgs.append(card);
+        }
+        scheduleReviews(review);
+      } catch (e) {
+        note.textContent = `Couldn't refresh reply status: ${e.message}`;
+      }
+    }
     // Photos load after the first scroll; keep the newest message in view until the reader scrolls.
     let pinned = true;
     msgs.addEventListener("wheel", () => { pinned = false; }, { once: true, passive: true });

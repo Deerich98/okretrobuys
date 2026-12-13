@@ -53,3 +53,27 @@ snapshot (tmux/process status, `LIVE_MODE`, last 40 log lines per file, token-sh
 `supabase/okrb_admin_rpcs.sql` — `okrb_admin_ad_funnel()`, an ms-main-only definer read of the
 `okrb_ad_funnel` view (the view times out under the founder's RLS). The API already calls it; until it is
 applied the "Ad return, all time" card shows a gap.
+
+## Inbox shadow reviews (2026-12-13)
+
+Shadow customer replies from `fb_lead_messages` appear inside a dotted outline in their own thread.
+Approve saves a durable queue entry and starts `send-reviewed-background` with the owner's session;
+there is a 20-second edit/cancel window. The background sender survives navigation and claims the entry
+atomically before sending. Pencil pauses the queue; save and approve the revised wording. Declined
+proposals remain visible and coachable. Manual sends decline outstanding proposals only after Meta
+confirms delivery. Each send rechecks the participant, latest messages and Messenger window.
+
+Schema: `supabase/20261213_shadow_reviews.sql` (installed). Reviews and coaching use the owner-only
+`okrb_review_action` RPC; direct user table writes and anonymous RPC calls are denied. The host still
+has no service-role key. Coaching captures prior text and attachment references through the selected
+proposal, plus lead situation/location. It sends nothing. The HQ composer loads lessons ordered oldest
+to newest before each enabled tick, with newer conflicting guidance taking precedence. Pencil edits
+never become rules; no composer mode switch is changed by this feature.
+
+If dispatch fails, the queued proposal offers **Resume sending** after a minute. A sender that obtained
+a claim never retries an ambiguous Meta POST. `uncertain` reviews and unresolved thread locks require
+checking Messenger delivery before reconciliation; never clear them blindly or re-send automatically.
+The original proposal and edited wording are both retained.
+
+Checks: `node --test test/shadow-reviews.test.mjs`; rollback-only live DB checks in
+`test/shadow-reviews.sql`. No check sends to a real lead.
