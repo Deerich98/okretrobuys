@@ -5,6 +5,13 @@ conversion — each figure labelled with its source, gaps shown as gaps), **Inbo
 threads with photos; reply inside Meta's 24-hour window) and **Sweeper** (composer settings, outcomes,
 court list, nudges, deal sweep, loop status and log tails from the Mac).
 
+**Leads & Funnel** is a dedicated `#funnel` page opened by one button under Insights, with no additional
+sidebar item. It replaces FlipPress's ms-main-only Leads section: funnel counts, 30-day ad performance,
+follow-ups, searchable leads, latest drafts, starred deals and bundle links, global/per-lead autonomy
+and live-sending controls. `/api/funnel` uses the same owner session gate, JWT and RLS as the other routes;
+POST additionally checks the write origin/header, scopes leads to the OKRB page and verifies bucket ownership.
+Existing data and automation settings remain in place. Opening the page does not change any settings.
+
 This folder is **not** part of the public GitHub Pages site. It is deployed separately to the Netlify site
 `okrb-admin` (account `rdemitryus`, site id `8b974f91-ceb9-484e-9c2d-434b3a364cbc`), custom domain
 `admin.okretrobuys.com` (Cloudflare CNAME → `okrb-admin.netlify.app`, DNS-only; Let's Encrypt cert, HTTPS forced).

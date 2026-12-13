@@ -18,6 +18,7 @@
 //   SUPABASE_URL, SUPABASE_ANON_KEY, OKRB_OWNER_USER_ID, OKRB_PAGE_ID, OKRB_PAGE_TOKEN,
 //   SWEEPER_PUSH_SECRET
 import { getStore } from "@netlify/blobs";
+import { funnelRoute } from "../lib/funnel.mjs";
 
 const GRAPH = "https://graph.facebook.com/v21.0";
 const WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -474,6 +475,7 @@ export default async (req) => {
     if (route === "me" && req.method === "GET") {
       return json(200, { id: gate.user.id, email: gate.user.email || null }, { "set-cookie": gate.setCookies });
     }
+    if (route === "funnel") return await funnelRoute(req, gate, { env, rest, json, sameOriginWrite });
     if (route === "insights" && req.method === "GET") return await insights(gate, url);
     if (route === "leads" && req.method === "GET") return await leads(gate, url);
     if (route === "thread" && req.method === "GET") return await thread(gate, url);

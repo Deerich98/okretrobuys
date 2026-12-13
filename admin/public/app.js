@@ -102,19 +102,21 @@
   });
 
   // ── tabs ──────────────────────────────────────────────────────────────────
-  const TITLES = { insights: "Insights", inbox: "Inbox", sweeper: "Sweeper" };
+  const loadFunnel = window.okrbFunnel({ api, h, money, int, dt, stat });
+  const TITLES = { insights: "Insights", inbox: "Inbox", sweeper: "Sweeper", funnel: "Leads & Funnel" };
   function setTab(t) {
     state.tab = TITLES[t] ? t : "insights";
-    $$(".side-nav a").forEach((a) => a.classList.toggle("active", a.dataset.tab === state.tab));
+    $$(".side-nav a").forEach((a) => a.classList.toggle("active", a.dataset.tab === (state.tab === "funnel" ? "insights" : state.tab)));
     for (const k of Object.keys(TITLES)) $(`#tab-${k}`).hidden = k !== state.tab;
     $("#title").textContent = TITLES[state.tab];
-    $("#filters").hidden = state.tab === "sweeper";
+    $("#filters").hidden = state.tab === "sweeper" || state.tab === "funnel";
     refresh();
   }
   window.addEventListener("hashchange", () => setTab(location.hash.slice(1)));
   function refresh() {
     if (state.tab === "insights") loadInsights();
     else if (state.tab === "inbox") loadLeads(true);
+    else if (state.tab === "funnel") loadFunnel();
     else loadSweeper();
   }
 
@@ -187,9 +189,10 @@
   async function loadInsights() {
     const el = $("#tab-insights");
     const seq = ++insightsSeq;
-    el.replaceChildren(h("p", { class: "muted", text: "Loading…" }));
+    const funnelEntry = h("a", { class: "btn btn-ghost", href: "#funnel", text: "Leads & Funnel →" });
+    el.replaceChildren(funnelEntry, h("p", { class: "muted", text: "Loading…" }));
     let d;
-    try { d = await api(`insights?${rangeQs()}`); } catch (e) { if (seq === insightsSeq && e.status !== 401 && e.status !== 403) el.replaceChildren(h("p", { class: "error", text: `Couldn't load insights: ${e.message}` })); return; }
+    try { d = await api(`insights?${rangeQs()}`); } catch (e) { if (seq === insightsSeq && e.status !== 401 && e.status !== 403) el.replaceChildren(funnelEntry, h("p", { class: "error", text: `Couldn't load insights: ${e.message}` })); return; }
     if (seq !== insightsSeq) return; // a newer range was picked while this one loaded
     const m = d.metrics;
     const adsGap = d.coverage.ads_latest_day && d.range.to > d.coverage.ads_latest_day
@@ -199,7 +202,7 @@
     // A range that starts after the deal log's last pickup has no recorded pickups: show a gap, not zero.
     const dealsUnrecorded = !!d.coverage.deals_latest_day && d.range.from > d.coverage.deals_latest_day;
     const dv = (v) => (dealsUnrecorded ? "—" : v);
-    const kids = [];
+    const kids = [funnelEntry];
     if (Object.keys(d.errors || {}).length) {
       kids.push(h("div", { class: "banner", text: `Some sources didn't answer: ${Object.entries(d.errors).map(([k, v]) => `${k} (${v})`).join("; ")}` }));
     }
@@ -217,7 +220,7 @@
       stat("Buy cost", dv(money(m.buy_cost)), "okrb_deals · price paid", m.avg_buy_cost != null ? `avg ${money(m.avg_buy_cost)} / pickup` : null),
       stat("Pickup rate", dv(pct(m.pickup_rate)), "pickups ÷ new leads"),
       stat("Cost / pickup", dv(money(m.cost_per_pickup)), "ad spend ÷ pickups"),
-      stat("Starred deals", int(m.starred_conversions), "fb_leads · ⭐ in FlipPress"),
+      stat("Starred deals", int(m.starred_conversions), "fb_leads · ⭐ in Leads & Funnel"),
       stat("Round-trip miles", dv(int(Math.round(m.round_trip_miles))), "okrb_deals · OSRM route"),
       stat("Mileage deduction", dv(money(m.mileage_deduction)), "okrb_deals · IRS rate"),
     ));

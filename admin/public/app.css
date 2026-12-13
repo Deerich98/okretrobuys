@@ -147,3 +147,17 @@ pre.log { background: #1e1a16; color: #efe7da; font-size: 12px; padding: 12px; b
   .inbox-list { max-height: 45vh; }
   .msgs { max-height: 60vh; }
 }
+/* Dedicated Leads & Funnel page; its only entry is the Insights button. */
+.funnel-lead { padding: 14px 0; border-bottom: 1px solid var(--line); }
+.funnel-lead .row { flex-wrap: wrap; gap: 10px; }
+.funnel-name { flex: 1; min-width: 140px; }
+.funnel-lead details { margin: 8px 0 0 46px; }
+.funnel-lead details p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.funnel-dialog { width: min(560px, calc(100vw - 32px)); max-height: 85vh; overflow: auto; }
+.funnel-dialog::backdrop { background: #0009; }
+.funnel-dialog fieldset { border: 0; padding: 0; display: grid; gap: 12px; }
+.funnel-dialog select { width: 100%; }
+#tab-funnel .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+#tab-funnel input[type=checkbox] { width: auto; }
+#tab-funnel select, #tab-funnel input:not([type=checkbox]), .funnel-dialog select, .funnel-dialog input { border: 1px solid var(--line); border-radius: 10px; padding: 9px; background: var(--surface); max-width: 100%; }
+.funnel-dialog { margin: auto; color: var(--ink); }
