@@ -467,11 +467,12 @@
     scheduleReviews(d.review);
     function scheduleReviews(review) {
       clearTimeout(reviewPoll);
-      // Poll only while a proposal is actually queued/sending. No background work while the replier is off.
-      if (review.drafts.some((r) => ["queued", "sending"].includes(r.status))) reviewPoll = setTimeout(refreshReviews, 3000);
+      // Refresh review metadata, never the composer: newly generated proposals appear in an open thread.
+      reviewPoll = setTimeout(refreshReviews, review.drafts.some((r) => ["queued", "sending"].includes(r.status)) ? 3000 : 10000);
     }
     async function refreshReviews() {
       if (inbox.current !== threadId || !box.isConnected) return;
+      if (state.tab !== "inbox") { reviewPoll = setTimeout(refreshReviews, 10000); return; }
       try {
         const review = await api(`reviews?id=${encodeURIComponent(threadId)}`);
         if (inbox.current !== threadId) return;
@@ -479,7 +480,11 @@
           const old = $$("[data-review]", msgs).find((x) => x.dataset.review === String(draft.id));
           if (old?.dataset.editing) continue;
           const card = renderReview(draft, threadId, Date.now() < Date.parse(d.window.closes_at), review.coaching, refreshReviews);
-          if (old) old.replaceWith(card); else msgs.append(card);
+          if (old) {
+            const expanded = $$("details", old).map((x) => x.open);
+            $$("details", card).forEach((x, i) => { x.open = expanded[i] || false; });
+            old.replaceWith(card);
+          } else msgs.append(card);
         }
         scheduleReviews(review);
       } catch (e) {
