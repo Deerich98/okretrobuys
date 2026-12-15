@@ -261,3 +261,68 @@ pre.log { background: #1e1a16; color: #efe7da; font-size: 12px; padding: 12px; b
   .inbox .composer .row button { grid-column: 2; grid-row: 1; min-height: 44px; padding-inline: 12px; }
   .inbox .composer .note { grid-column: 1 / -1; line-height: 1.25; }
 }
+
+/* Desktop inbox, modeled on FlipPress's support layout but using OKRB tokens. */
+.inbox-resizer, .desktop-thread-tools { display: none; }
+
+@media (min-width: 861px) {
+  .tab.inbox {
+    grid-template-columns: minmax(190px, var(--inbox-list-width, 33%)) 9px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    margin: 18px 24px 22px;
+    height: calc(100vh - 112px);
+    height: max(320px, calc(100dvh - 112px));
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+  .inbox .inbox-list { min-width: 0; border-right: 0; }
+  .inbox .lead-list .row1 > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .inbox .lead-list li button { padding: 13px 14px; border-inline-start: 3px solid transparent; }
+  .inbox .lead-list li button.active { border-inline-start-color: var(--red); }
+  .inbox-resizer {
+    display: grid;
+    place-items: center;
+    position: relative;
+    cursor: col-resize;
+    touch-action: none;
+    background: var(--bg);
+    border-inline: 1px solid var(--line);
+  }
+  .inbox-resizer::after {
+    content: "";
+    width: 3px;
+    height: 24px;
+    border-radius: 3px;
+    background: var(--muted);
+    opacity: .55;
+  }
+  .inbox-resizer:focus-visible { outline-offset: -2px; border-radius: 0; }
+  .inbox .thread { min-width: 0; overflow: hidden; }
+  .inbox .thread > .pad:only-child { margin: auto; text-align: center; }
+  .inbox .thread-head { flex: 0 0 auto; background: var(--bg); }
+  .inbox .thread-identity { min-width: 0; overflow-wrap: anywhere; }
+  .inbox .thread-window { white-space: normal; }
+  .inbox .msgs { min-height: 0; overscroll-behavior-y: contain; padding: 18px clamp(14px, 2vw, 24px); }
+  .inbox .msg { flex: 0 0 auto; min-width: 0; }
+  .inbox .msg .bubble { overflow-wrap: anywhere; }
+  .inbox .msg:not(.page) .bubble { background: var(--bg); border-bottom-left-radius: 5px; }
+  .inbox .msg.page .bubble { border-bottom-right-radius: 5px; }
+  .inbox .msg .meta { margin-top: 4px; }
+  .inbox .atts > * { min-width: 0; max-width: 100%; }
+  .inbox .atts a img, .inbox .atts video { max-width: 100%; }
+  .inbox .shadow-reply { flex: 0 0 auto; }
+  .inbox .desktop-thread-tools {
+    display: flex;
+    flex: 0 0 auto;
+    justify-content: flex-end;
+    padding: 3px 12px;
+    border-top: 1px solid var(--line);
+    background: var(--bg);
+  }
+  .inbox .desktop-thread-tools .btn { padding: 5px 9px; border-color: transparent; font-size: 12px; }
+  .inbox .desktop-thread-tools .btn:hover { background: var(--surface); }
+  .inbox .composer { flex: 0 0 auto; }
+}

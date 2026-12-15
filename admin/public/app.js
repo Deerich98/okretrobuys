@@ -550,7 +550,13 @@
       } finally { send.disabled = false; }
     });
     const restoreBackFocus = mobile && box.contains(document.activeElement);
-    box.replaceChildren(head, msgs, h("div", { class: "composer" }, ta, h("div", { class: "row" }, note, send)));
+    let pinned = true;
+    const desktopTools = h("div", { class: "desktop-thread-tools" },
+      h("button", { class: "btn btn-ghost", type: "button", onclick: () => {
+        pinned = true;
+        msgs.scrollTop = msgs.scrollHeight;
+      } }, h("span", { "aria-hidden": "true", text: "↓" }), " Back to bottom"));
+    box.replaceChildren(head, msgs, desktopTools, h("div", { class: "composer" }, ta, h("div", { class: "row" }, note, send)));
     if (restoreBackFocus) $(".mobile-thread-back", box).focus({ preventScroll: true });
     msgs.scrollTop = msgs.scrollHeight;
     scheduleReviews(d.review);
@@ -581,7 +587,6 @@
       }
     }
     // Photos load after the first scroll; keep the newest message in view until the reader scrolls.
-    let pinned = true;
     msgs.addEventListener("wheel", () => { pinned = false; }, { once: true, passive: true });
     msgs.addEventListener("touchmove", () => { pinned = false; }, { once: true, passive: true });
     $$("img", msgs).forEach((img) => img.addEventListener("load", () => { if (pinned) msgs.scrollTop = msgs.scrollHeight; }));
@@ -670,6 +675,53 @@
     }
     el.replaceChildren(...kids);
   }
+
+  // Desktop only: resize the inbox by drag or keyboard. Store width, never conversation data.
+  function setupDesktopInboxSplit() {
+    const panel = $("#tab-inbox");
+    const handle = $("#inbox-resizer");
+    if (!handle) return;
+    const key = "okrb-inbox-list-width";
+    let width = 33;
+    let drag = null;
+    function setWidth(value, persist = false) {
+      width = Math.round(Math.max(25, Math.min(52, value)));
+      panel.style.setProperty("--inbox-list-width", `${width}%`);
+      handle.setAttribute("aria-valuenow", String(width));
+      if (persist) try { localStorage.setItem(key, String(width)); } catch { /* Storage may be unavailable. */ }
+    }
+    try {
+      const saved = localStorage.getItem(key);
+      if (saved !== null && Number.isFinite(Number(saved))) setWidth(Number(saved));
+    } catch { /* Keep the default width. */ }
+    handle.addEventListener("keydown", (event) => {
+      if (phoneInbox.matches) return;
+      const next = { ArrowLeft: width - 2, ArrowRight: width + 2, Home: 25, End: 52 }[event.key];
+      if (typeof next !== "number") return;
+      event.preventDefault();
+      setWidth(next, true);
+    });
+    handle.addEventListener("pointerdown", (event) => {
+      if (phoneInbox.matches || event.button !== 0 || drag) return;
+      drag = { id: event.pointerId, x: event.clientX, width };
+      handle.setPointerCapture(event.pointerId);
+      handle.focus({ preventScroll: true });
+    });
+    handle.addEventListener("pointermove", (event) => {
+      if (!drag || drag.id !== event.pointerId || phoneInbox.matches) return;
+      const available = panel.clientWidth;
+      if (available > 0) setWidth(drag.width + 100 * (event.clientX - drag.x) / available);
+    });
+    const finish = (event) => {
+      if (!drag || drag.id !== event.pointerId) return;
+      drag = null;
+      setWidth(width, true);
+    };
+    handle.addEventListener("pointerup", finish);
+    handle.addEventListener("pointercancel", finish);
+    handle.addEventListener("lostpointercapture", finish);
+  }
+  setupDesktopInboxSplit();
 
   // ── boot ──────────────────────────────────────────────────────────────────
   async function start() {
