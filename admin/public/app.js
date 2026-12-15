@@ -106,6 +106,7 @@
   const TITLES = { insights: "Insights", inbox: "Inbox", sweeper: "Sweeper", funnel: "Leads & Funnel" };
   function setTab(t) {
     state.tab = TITLES[t] ? t : "insights";
+    if (state.tab !== "inbox") returnToMobileInbox({ restoreFocus: false });
     $$(".side-nav a").forEach((a) => a.classList.toggle("active", a.dataset.tab === (state.tab === "funnel" ? "insights" : state.tab)));
     for (const k of Object.keys(TITLES)) $(`#tab-${k}`).hidden = k !== state.tab;
     $("#title").textContent = TITLES[state.tab];
@@ -287,6 +288,76 @@
   for (const s of STATES) $("#lead-state").append(h("option", { value: s, text: s.replace(/_/g, " ") }));
   const inbox = { offset: 0, current: null, next: null };
   let qTimer;
+  const phoneInbox = window.matchMedia("(max-width: 860px)");
+  let mobileLeadButton = null;
+  let mobileLeadId = null;
+  let mobileListTop = 0;
+  let threadRequest = 0;
+
+  function fitMobileThread() {
+    const panel = $("#tab-inbox");
+    if (!phoneInbox.matches || !panel.classList.contains("mobile-thread-open")) return;
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    panel.style.setProperty("--thread-height", `${viewport.height}px`);
+    panel.style.setProperty("--thread-top", `${viewport.offsetTop}px`);
+  }
+  window.visualViewport?.addEventListener("resize", fitMobileThread);
+  window.visualViewport?.addEventListener("scroll", fitMobileThread);
+  phoneInbox.addEventListener("change", fitMobileThread);
+
+  function showMobileThread(threadId, btn) {
+    if (!phoneInbox.matches || state.tab !== "inbox") return;
+    const panel = $("#tab-inbox");
+    if (!panel.classList.contains("mobile-thread-open")) {
+      mobileLeadButton = btn;
+      mobileLeadId = threadId;
+      mobileListTop = $("#lead-list").scrollTop;
+    }
+    panel.classList.add("mobile-thread-open");
+    $("#app").classList.add("mobile-inbox-conversation");
+    fitMobileThread();
+  }
+
+  function returnToMobileInbox({ restoreFocus = true } = {}) {
+    const panel = $("#tab-inbox");
+    if (!panel.classList.contains("mobile-thread-open")) return;
+    panel.classList.remove("mobile-thread-open");
+    panel.style.removeProperty("--thread-height");
+    panel.style.removeProperty("--thread-top");
+    $("#app").classList.remove("mobile-inbox-conversation");
+    if (!phoneInbox.matches && !restoreFocus) return;
+    ++threadRequest;
+    clearTimeout(reviewPoll);
+    inbox.current = null;
+    inbox.next = null;
+    const active = $("#lead-list button.active");
+    active?.classList.remove("active");
+    $("#thread").replaceChildren(h("p", { class: "muted pad", text: "Pick a conversation." }));
+    if (restoreFocus) {
+      const list = $("#lead-list");
+      const target = mobileLeadButton?.isConnected ? mobileLeadButton :
+        $$("button[data-thread]", list).find((b) => b.dataset.thread === mobileLeadId);
+      (target || $("#lead-q")).focus({ preventScroll: true });
+      list.scrollTop = mobileListTop;
+    }
+    mobileLeadButton = null;
+    mobileLeadId = null;
+  }
+
+  function mobileBack() {
+    return h("button", {
+      class: "btn mobile-thread-back", type: "button", "aria-label": "Back to inbox",
+      onclick: () => returnToMobileInbox(),
+    }, h("span", { "aria-hidden": "true", text: "‹" }));
+  }
+
+  function mobileThreadStatus(label, message, isError = false) {
+    return h("div", { class: "thread-status" },
+      h("div", { class: "thread-head mobile-status-head" },
+        mobileBack(), h("h3", { text: label })),
+      h("p", { class: isError ? "error pad" : "muted pad", text: message }));
+  }
   $("#lead-q").addEventListener("input", () => { clearTimeout(qTimer); qTimer = setTimeout(() => loadLeads(true), 300); });
   $("#lead-state").addEventListener("change", () => loadLeads(true));
   $("#lead-more").addEventListener("click", () => loadLeads(false));
@@ -424,10 +495,26 @@
     btn?.classList.add("active");
     inbox.current = threadId;
     const box = $("#thread");
-    box.replaceChildren(h("p", { class: "muted pad", text: "Loading conversation…" }));
+    const request = ++threadRequest;
+    const mobile = phoneInbox.matches && state.tab === "inbox";
+    const wasOpen = $("#tab-inbox").classList.contains("mobile-thread-open");
+    showMobileThread(threadId, btn);
+    const label = $(".row1 span", btn || document.createElement("span"))?.textContent || "Conversation";
+    box.replaceChildren(mobile
+      ? mobileThreadStatus(label, "Loading conversation…")
+      : h("p", { class: "muted pad", text: "Loading conversation…" }));
+    if (mobile && !wasOpen) $(".mobile-thread-back", box)?.focus({ preventScroll: true });
     let d;
-    try { d = await api(`thread?id=${encodeURIComponent(threadId)}`); } catch (e) { if (e.status !== 401 && e.status !== 403) box.replaceChildren(h("p", { class: "error pad", text: `Couldn't load: ${e.message}` })); return; }
-    if (inbox.current !== threadId) return;
+    try { d = await api(`thread?id=${encodeURIComponent(threadId)}`); } catch (e) {
+      if (request === threadRequest && e.status !== 401 && e.status !== 403) {
+        const restore = box.contains(document.activeElement);
+        const message = `Couldn't load: ${e.message}`;
+        box.replaceChildren(mobile ? mobileThreadStatus(label, message, true) : h("p", { class: "error pad", text: message }));
+        if (restore) $(".mobile-thread-back", box)?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (request !== threadRequest || inbox.current !== threadId) return;
     inbox.next = d.next;
     const msgs = h("div", { class: "msgs" });
     const older = h("button", { class: "btn btn-ghost", type: "button", style: "align-self:center", text: "Load older messages", onclick: loadOlder });
@@ -438,15 +525,15 @@
     ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     for (const item of timeline) msgs.append(item.render());
     const l = d.lead;
-    const head = h("div", { class: "thread-head" },
-      h("div", {}, h("h3", { text: l.name || "Unknown" }),
+    const head = h("div", { class: "thread-head" }, mobileBack(),
+      h("div", { class: "thread-identity" }, h("h3", { text: l.name || "Unknown" }),
         h("div", { class: "row2", style: "display:flex;gap:6px;flex-wrap:wrap;margin-top:4px" }, statePill(l.funnel_state),
           l.gate_state && l.gate_state !== "none" ? h("span", { class: "pill yellow", text: l.gate_state.replace(/_/g, " ") }) : null,
           l.agreed_price_usd != null ? h("span", { class: "pill", text: `agreed ${money(l.agreed_price_usd)}` }) : null,
           l.meet_at ? h("span", { class: "pill", text: `meet ${dt(l.meet_at)}` }) : null,
           l.meet_spot ? h("span", { class: "pill", text: l.meet_spot }) : null)),
-      h("span", { class: `pill ${d.window.open ? "blue" : ""}`, text: d.window.open ? `Reply window open until ${dt(d.window.closes_at)}` : "Reply window closed (24h after their last message)" }));
-    const ta = h("textarea", { placeholder: d.window.open ? "Write a reply as Oklahoma Retro Buys…" : "The 24-hour reply window is closed for this thread.", disabled: !d.window.open, maxlength: "2000" });
+      h("span", { class: `pill thread-window ${d.window.open ? "blue" : ""}`, text: d.window.open ? `Reply window open until ${dt(d.window.closes_at)}` : "Reply window closed (24h after their last message)" }));
+    const ta = h("textarea", { "aria-label": "Reply", placeholder: d.window.open ? "Write a reply as Oklahoma Retro Buys…" : "The 24-hour reply window is closed for this thread.", disabled: !d.window.open, maxlength: "2000" });
     const note = h("span", { class: "note", text: d.window.open ? "Sends from the Page over Messenger (standard 24-hour response)." : "Meta only allows a Page reply within 24 hours of the person's last message." });
     if (d.review.sending) note.textContent = "A reply is sending or awaiting delivery reconciliation. Check Messenger before sending another.";
     const send = h("button", { class: "btn btn-red", type: "button", disabled: !d.window.open || d.review.sending, text: "Send reply" });
@@ -456,13 +543,15 @@
       send.disabled = true;
       try {
         const r = await api("reply", { method: "POST", body: JSON.stringify({ thread_id: threadId, text }) });
-        if (r.sent) { ta.value = ""; note.textContent = r.warning || "Sent."; if (!r.warning) openThread(threadId, btn); }
+        if (r.sent) { ta.value = ""; note.textContent = r.warning || "Sent."; if (!r.warning && (!mobile || request === threadRequest)) openThread(threadId, btn); }
         else note.textContent = `Not sent: ${r.error || "unknown"}`;
       } catch (e) {
         note.textContent = e.body?.uncertain ? "Delivery unconfirmed. Check Messenger before resending." : e.body?.error === "window_closed" ? "Not sent: the 24-hour window has closed." : `Not sent: ${e.message}`;
       } finally { send.disabled = false; }
     });
+    const restoreBackFocus = mobile && box.contains(document.activeElement);
     box.replaceChildren(head, msgs, h("div", { class: "composer" }, ta, h("div", { class: "row" }, note, send)));
+    if (restoreBackFocus) $(".mobile-thread-back", box).focus({ preventScroll: true });
     msgs.scrollTop = msgs.scrollHeight;
     scheduleReviews(d.review);
     function scheduleReviews(review) {
@@ -471,11 +560,11 @@
       reviewPoll = setTimeout(refreshReviews, review.drafts.some((r) => ["queued", "sending"].includes(r.status)) ? 3000 : 10000);
     }
     async function refreshReviews() {
-      if (inbox.current !== threadId || !box.isConnected) return;
+      if (request !== threadRequest || inbox.current !== threadId || !box.isConnected) return;
       if (state.tab !== "inbox") { reviewPoll = setTimeout(refreshReviews, 10000); return; }
       try {
         const review = await api(`reviews?id=${encodeURIComponent(threadId)}`);
-        if (inbox.current !== threadId) return;
+        if (request !== threadRequest || inbox.current !== threadId) return;
         for (const draft of review.drafts) {
           const old = $$("[data-review]", msgs).find((x) => x.dataset.review === String(draft.id));
           if (old?.dataset.editing) continue;
@@ -502,6 +591,7 @@
       older.disabled = true;
       try {
         const o = await api(`thread?id=${encodeURIComponent(threadId)}&after=${encodeURIComponent(inbox.next)}`);
+        if (request !== threadRequest) return;
         inbox.next = o.next;
         const prevH = msgs.scrollHeight;
         const frag = document.createDocumentFragment();
