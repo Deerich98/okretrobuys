@@ -396,11 +396,13 @@
     if (a.url) return h("a", { href: a.url, target: "_blank", rel: "noopener noreferrer", class: "pill", text: a.name || a.type });
     return h("span", { class: "pill", text: a.name || a.type });
   }
-  function renderMsg(m) {
-    return h("div", { class: `msg${m.from_page ? " page" : ""}` },
+  function renderMsg(m, linkMessage, pageCursor = "") {
+    return h("div", { class: `msg${m.from_page ? " page" : ""}`, "data-message-id": m.id || null, "data-message-at": m.at || null, tabindex: "-1" },
       m.text ? h("div", { class: "bubble", text: m.text }) : null,
       m.attachments.length ? h("div", { class: "atts" }, m.attachments.map(renderAttachment)) : null,
-      h("div", { class: "meta", text: `${m.from_page ? "Oklahoma Retro Buys" : m.from_name || ""} · ${dt(m.at)}` }));
+      h("div", { class: "meta", text: `${m.from_page ? "Oklahoma Retro Buys" : m.from_name || ""} · ${dt(m.at)}` }),
+      m.id && linkMessage ? h("button", { type: "button", class: "btn btn-ghost deal-link-here",
+        text: "Link this message", onclick: () => void linkMessage(m.id, pageCursor) }) : null);
   }
 
   let reviewPoll;
@@ -488,6 +490,189 @@
     return card;
   }
 
+  function dealPanel(threadId, goTo, setPicking, selectionNote) {
+    const labels = { negotiating: "Negotiating", scheduled: "Scheduled", completed: "Completed", declined: "Declined", cancelled: "Cancelled" };
+    const endpoint = `inbox-deals?id=${encodeURIComponent(threadId)}`;
+    function statusSelect(name, value) {
+      const select = h("select", { "aria-label": name }, Object.entries(labels)
+        .map(([key, text]) => h("option", { value: key, text })));
+      select.value = value;
+      return select;
+    }
+    const localToday = new Date();
+    const today = new Date(localToday.valueOf() - localToday.getTimezoneOffset() * 60000).toISOString().slice(0,10);
+    const date = h("input", { required: true, type: "date", value: today, "aria-label": "Deal date" });
+    const label = h("input", { required: true, maxlength: "100", type: "text", placeholder: "What’s the deal for?", "aria-label": "Deal description" });
+    const amount = h("input", { type: "number", inputmode: "decimal", step: "0.01", min: "0", max: "9999999999.99", placeholder: "Agreed price", "aria-label": "Agreed price in dollars" });
+    const location = h("input", { type: "text", maxlength: "200", placeholder: "Pickup location", "aria-label": "Pickup location" });
+    const status = statusSelect("New deal status", "negotiating");
+    const add = h("button", { class: "btn btn-red", type: "submit", text: "Add deal" });
+    const note = h("p", { class: "deal-result muted", role: "status" });
+    const list = h("ul", { class: "deal-list" });
+    const retry = h("button", { class: "btn btn-ghost", type: "button", text: "Try again", hidden: true, onclick: () => void load() });
+    const form = h("form", { class: "deal-form", hidden: true }, label, date, amount, location, status, add);
+    const summary = h("summary", { text: "Deals" });
+    const detailTitle = h("h2", { id: "inbox-deal-title" });
+    const detailContent = h("div", { class: "deal-dialog-content" });
+    const detailNote = h("p", { class: "deal-result", role: "status" });
+    const close = h("button", { class: "btn btn-ghost", type: "button", text: "Close", onclick: () => dialog.close() });
+    const dialog = h("dialog", { class: "deal-dialog", "aria-labelledby": detailTitle.id },
+      h("header", { class: "deal-dialog-header" }, detailTitle, close), detailContent, detailNote);
+    const panel = h("details", { class: "inbox-deals" }, summary,
+      h("div", { class: "deal-body" }, note, retry, list, form,
+        h("p", { class: "muted deal-help", text: "Deal status is for tracking only. It doesn’t send messages or log expenses or pickups." })), dialog);
+    let loaded = false, loading = false, saving = false, selectedDeal = null, detailKey = null;
+    const keyFor = (deal) => String(deal.source_deal_id || deal.id);
+    dialog.addEventListener("close", () => {
+      if (dialog.open) return;
+      const key = detailKey;
+      detailKey = null;
+      detailNote.textContent = "";
+      if (panel.open) $$(".deal-list-trigger", list).find((button) => button.dataset.dealKey === key)?.focus();
+    });
+    function chooseAnchor(deal) {
+      selectedDeal = deal;
+      setPicking(Boolean(deal));
+      selectionNote.hidden = !deal;
+      $(".deal-selection-text", selectionNote).textContent = deal ? `Choose the pickup message for ${deal.label}.` : "";
+      if (deal) panel.open = false;
+    }
+    $(".deal-cancel-link", selectionNote).addEventListener("click", () => chooseAnchor(null));
+    async function link(messageId, after) {
+      if (!selectedDeal || saving) return;
+      const deal = selectedDeal;
+      const ok = await write({ action: deal.kind === "logged" ? "link_logged" : "link_message", id: deal.id,
+        changed_at: deal.changed_at, message_id: messageId, after });
+      chooseAnchor(null);
+      if (panel.isConnected) {
+        panel.open = true;
+        if (ok) note.textContent = "Pickup message linked.";
+      }
+    }
+    function clearMessage() { note.textContent = ""; note.classList.remove("error"); }
+    async function load() {
+      if (loading) return;
+      loading = true;
+      retry.hidden = true;
+      if (!loaded) note.textContent = "Loading deals…";
+      try {
+        const data = await api(endpoint);
+        if (!panel.isConnected) return;
+        loaded = true;
+        form.hidden = false;
+        summary.textContent = `Deals (${data.deals.length})`;
+        list.replaceChildren(...data.deals.map(renderDeal));
+        if (dialog.open) {
+          const current = data.deals.find((deal) => keyFor(deal) === detailKey);
+          if (current) renderDealDetails(current);
+          else dialog.close();
+        }
+        clearMessage();
+        if (!data.deals.length) note.textContent = "No deals for this conversation yet.";
+      } catch {
+        if (!panel.isConnected) return;
+        note.textContent = "Couldn’t load deals.";
+        note.classList.add("error");
+        retry.hidden = false;
+      } finally { loading = false; }
+    }
+    function renderDeal(deal) {
+      const digest = [day(deal.deal_date), deal.agreed_amount != null ? money(deal.agreed_amount) : null,
+        labels[deal.status] || "Unknown"].filter(Boolean).join(" · ");
+      return h("li", { class: "deal-item" },
+        h("button", { class: "deal-list-trigger", type: "button", "aria-haspopup": "dialog", "data-deal-key": keyFor(deal),
+          onclick: () => {
+            detailKey = keyFor(deal);
+            detailNote.textContent = "";
+            detailNote.classList.remove("error");
+            renderDealDetails(deal);
+            dialog.showModal();
+          } },
+          h("span", { class: "deal-list-copy" }, h("strong", { text: deal.label }), h("small", { text: digest })),
+          h("span", { class: "deal-list-arrow", "aria-hidden": "true", text: "›" })));
+    }
+    function renderDealDetails(deal) {
+      detailTitle.textContent = deal.label;
+      const select = statusSelect(`Status for ${deal.label} on ${deal.deal_date}`, deal.status);
+      const save = h("button", { class: "btn btn-ghost", type: "button", text: "Save", disabled: true });
+      select.addEventListener("change", () => { save.disabled = select.value === deal.status; });
+      save.addEventListener("click", async () => {
+        if (saving || loading) return;
+        save.disabled = true; select.disabled = true;
+        detailNote.classList.remove("error");
+        detailNote.textContent = "Saving…";
+        try {
+          const ok = await write({ action: deal.kind === "logged" ? "track_logged" : "update",
+            id: deal.id, changed_at: deal.changed_at, status: select.value });
+          if (dialog.open && detailKey === keyFor(deal)) {
+            detailNote.textContent = note.textContent;
+            detailNote.classList.toggle("error", !ok || note.classList.contains("error"));
+            if (!select.isConnected) $("select", detailContent)?.focus();
+          }
+        } finally { select.disabled = false; save.disabled = select.value === deal.status; }
+      });
+      const facts = [["Date", day(deal.deal_date)], ["Agreed price", deal.agreed_amount == null ? null : money(deal.agreed_amount)],
+        ["Pickup location", deal.pickup_location], ["Source", deal.source_deal_id ? "Logged pickup" : null]];
+      const jump = h("button", { class: "btn btn-red", type: "button", text: "Go to deal messages",
+        onclick: async () => {
+          if (jump.disabled) return;
+          jump.disabled = true;
+          detailNote.classList.remove("error");
+          detailNote.textContent = "Finding the message…";
+          try {
+            await goTo(deal, () => {
+              if (!dialog.open || detailKey !== keyFor(deal)) return false;
+              panel.open = false;
+              dialog.close();
+              return true;
+            });
+            clearMessage();
+          } catch (error) {
+            const target = dialog.open && detailKey === keyFor(deal) ? detailNote : note;
+            target.textContent = error.message || "Couldn’t find that point in the conversation.";
+            target.classList.add("error");
+          } finally { jump.disabled = false; }
+        } });
+      const linkButton = h("button", { class: "btn btn-ghost", type: "button",
+        text: deal.anchor_message_id ? "Change link" : "Link message", onclick: () => { dialog.close(); chooseAnchor(deal); } });
+      detailContent.replaceChildren(
+        h("dl", { class: "deal-dialog-facts" }, ...facts.filter(([, value]) => Boolean(value))
+          .map(([label, value]) => h("div", {}, h("dt", { text: label }), h("dd", { text: value })))),
+        h("div", { class: "deal-row-controls" }, select, save),
+        h("div", { class: "deal-dialog-actions" }, jump, linkButton));
+    }
+    async function write(body) {
+      if (saving || loading) return false;
+      saving = true; add.disabled = true;
+      clearMessage();
+      try {
+        await api(endpoint, { method: "POST", body: JSON.stringify(body) });
+        if (panel.isConnected) { await load(); if (!note.classList.contains("error")) note.textContent = "Saved."; }
+        return true;
+      } catch (e) {
+        if (!panel.isConnected) return false;
+        if (e.status === 409) await load();
+        note.textContent = e.status === 409 ? "This deal changed. Review its current status before saving again."
+          : e.body?.error === "message_not_found" ? "Couldn’t verify that message. Refresh the conversation and try linking it again."
+          : "Couldn’t confirm the save. Check the list before trying again.";
+        note.classList.add("error");
+        if (e.status !== 409) retry.hidden = false;
+        return false;
+      } finally {
+        saving = false; add.disabled = false;
+      }
+    }
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!label.value.trim() || !date.value) return;
+      if (await write({ action: "create", label: label.value, date: date.value, status: status.value, amount: amount.value, location: location.value })) {
+        label.value = ""; amount.value = ""; location.value = "";
+      }
+    });
+    panel.addEventListener("toggle", () => { if (panel.open && !loaded) void load(); });
+    return { panel, link };
+  }
+
   async function openThread(threadId, btn) {
     if (!threadId) return;
     clearTimeout(reviewPoll);
@@ -517,10 +702,48 @@
     if (request !== threadRequest || inbox.current !== threadId) return;
     inbox.next = d.next;
     const msgs = h("div", { class: "msgs" });
-    const older = h("button", { class: "btn btn-ghost", type: "button", style: "align-self:center", text: "Load older messages", onclick: loadOlder });
+    const selection = h("div", { class: "deal-selection", hidden: true },
+      h("span", { class: "deal-selection-text", role: "status" }),
+      h("button", { class: "btn btn-ghost deal-cancel-link", type: "button", text: "Cancel" }));
+    box.classList.remove("choosing-deal-message");
+    const deals = dealPanel(threadId, jumpToDeal, (on) => box.classList.toggle("choosing-deal-message", on), selection);
+    function linkMessage(id, cursor) { return deals.link(id, cursor); }
+
+    async function jumpToDeal(deal, onFound) {
+      const exact = deal.anchor_message_id;
+      const at = Date.parse(deal.approximate_at || `${deal.deal_date}T12:00:00`);
+      const messages = () => $$("[data-message-id]", msgs);
+      const exactTarget = () => messages().find((node) => node.dataset.messageId === exact);
+      const oldestAt = () => Date.parse(messages()[0]?.dataset.messageAt);
+      let hit = exact ? exactTarget() : null;
+      for (let i = 0; i < 8 && inbox.next && !hit && (exact || oldestAt() > at || !messages().length); i++) {
+        if (!(await loadOlder())) break;
+        if (exact) hit = exactTarget();
+      }
+      if (!exact && Number.isFinite(at) && !(inbox.next && oldestAt() > at)) {
+        let closest = Infinity;
+        for (const node of messages()) {
+          const timestamp = Date.parse(node.dataset.messageAt);
+          const gap = Math.abs(timestamp - at);
+          if (gap < closest && gap <= 36 * 3600000) { hit = node; closest = gap; }
+        }
+      }
+      if (!hit || !hit.isConnected || request !== threadRequest) {
+        throw new Error(inbox.next ? "Not found in the loaded messages yet. Try again to check older history."
+          : exact ? "The linked message isn’t available in this conversation." : "No message was found near that deal date.");
+      }
+      if (onFound() === false) return;
+      pinned = false;
+      $$(".deal-jump-target", msgs).forEach((node) => node.classList.remove("deal-jump-target"));
+      hit.classList.add("deal-jump-target");
+      hit.focus({ preventScroll: true });
+      hit.scrollIntoView({ block: "center" });
+      setTimeout(() => hit.classList.remove("deal-jump-target"), 3500);
+    }
+    const older = h("button", { class: "btn btn-ghost", type: "button", style: "align-self:center", text: "Load older messages", onclick: () => { void loadOlder().catch(() => { if (older.isConnected) older.textContent = "Try loading older messages again"; }); } });
     if (d.next) msgs.append(older);
     const timeline = [
-      ...d.messages.map((m) => ({ at: m.at, render: () => renderMsg(m) })),
+      ...d.messages.map((m) => ({ at: m.at, render: () => renderMsg(m, linkMessage) })),
       ...d.review.drafts.map((r) => ({ at: r.created_at, render: () => renderReview(r, threadId, d.window.open, d.review.coaching, refreshReviews) })),
     ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     for (const item of timeline) msgs.append(item.render());
@@ -556,7 +779,7 @@
         pinned = true;
         msgs.scrollTop = msgs.scrollHeight;
       } }, h("span", { "aria-hidden": "true", text: "↓" }), " Back to bottom"));
-    box.replaceChildren(head, msgs, desktopTools, h("div", { class: "composer" }, ta, h("div", { class: "row" }, note, send)));
+    box.replaceChildren(head, deals.panel, selection, msgs, desktopTools, h("div", { class: "composer" }, ta, h("div", { class: "row" }, note, send)));
     if (restoreBackFocus) $(".mobile-thread-back", box).focus({ preventScroll: true });
     msgs.scrollTop = msgs.scrollHeight;
     scheduleReviews(d.review);
@@ -592,18 +815,21 @@
     $$("img", msgs).forEach((img) => img.addEventListener("load", () => { if (pinned) msgs.scrollTop = msgs.scrollHeight; }));
 
     async function loadOlder() {
-      if (!inbox.next) return;
+      if (!inbox.next || older.disabled || request !== threadRequest) return false;
       older.disabled = true;
       try {
-        const o = await api(`thread?id=${encodeURIComponent(threadId)}&after=${encodeURIComponent(inbox.next)}`);
+        const currentCursor = inbox.next;
+        const o = await api(`thread?id=${encodeURIComponent(threadId)}&after=${encodeURIComponent(currentCursor)}`);
         if (request !== threadRequest) return;
         inbox.next = o.next;
-        const prevH = msgs.scrollHeight;
+        pinned = false;
+        const prevH = msgs.scrollHeight, prevTop = msgs.scrollTop;
         const frag = document.createDocumentFragment();
-        for (const m of [...o.messages].reverse()) frag.append(renderMsg(m));
+        for (const m of [...o.messages].reverse()) frag.append(renderMsg(m, linkMessage, currentCursor));
         older.after(frag);
         if (!o.next) older.remove();
-        msgs.scrollTop = msgs.scrollHeight - prevH;
+        msgs.scrollTop = prevTop + msgs.scrollHeight - prevH;
+        return true;
       } finally { older.disabled = false; }
     }
   }

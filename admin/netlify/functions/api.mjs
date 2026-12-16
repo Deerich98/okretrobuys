@@ -18,6 +18,7 @@
 //   SUPABASE_URL, SUPABASE_ANON_KEY, OKRB_OWNER_USER_ID, OKRB_PAGE_ID, OKRB_PAGE_TOKEN,
 //   SWEEPER_PUSH_SECRET
 import { getStore } from "@netlify/blobs";
+import { inboxDealsRoute } from "../lib/inbox-deals.mjs";
 import { funnelRoute } from "../lib/funnel.mjs";
 
 const GRAPH = "https://graph.facebook.com/v21.0";
@@ -343,6 +344,14 @@ function windowFrom(messages) {
   return { last_inbound_at: lastIn?.at || null, open, closes_at: at != null ? new Date(at + WINDOW_MS).toISOString() : null };
 }
 
+async function verifyDealMessage(gate, threadId, messageId, cursor) {
+  if (!(await leadForThread(gate, threadId))) return null;
+  // A scoped, read-only lookup. Store Meta's timestamp, not a browser guess.
+  const page = await graph(`${threadId}/messages`, { fields: "id,created_time", limit: "40", after: cursor }, { signal: AbortSignal.timeout(5000) });
+  const at = (page.data || []).find((m) => m.id === messageId)?.created_time;
+  return Number.isFinite(Date.parse(at)) ? at : null;
+}
+
 async function thread(gate, url) {
   const id = url.searchParams.get("id") || "";
   const lead = await leadForThread(gate, id);
@@ -573,6 +582,7 @@ export default async (req) => {
     if (route === "insights" && req.method === "GET") return await insights(gate, url);
     if (route === "leads" && req.method === "GET") return await leads(gate, url);
     if (route === "thread" && req.method === "GET") return await thread(gate, url);
+    if (route === "inbox-deals") return await inboxDealsRoute(req, gate, { env, json, sameOriginWrite, verifyMessage: verifyDealMessage });
     if (route === "reply" && req.method === "POST") return await reply(gate, req);
     if (route === "reviews" && req.method === "GET") {
       const lead = await leadForThread(gate, url.searchParams.get("id") || "");
