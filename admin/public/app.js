@@ -510,7 +510,13 @@
     const note = h("p", { class: "deal-result muted", role: "status" });
     const list = h("ul", { class: "deal-list" });
     const retry = h("button", { class: "btn btn-ghost", type: "button", text: "Try again", hidden: true, onclick: () => void load() });
-    const form = h("form", { class: "deal-form", hidden: true }, label, date, amount, location, status, add);
+    const form = h("form", { id: "inbox-deal-add-form", class: "deal-form", hidden: true }, label, date, amount, location, status, add);
+    const showAdd = h("button", { class: "btn btn-ghost deal-add-trigger", type: "button", text: "Add Deal",
+      "aria-expanded": "false", "aria-controls": form.id, onclick: () => {
+        form.hidden = !form.hidden;
+        showAdd.setAttribute("aria-expanded", String(!form.hidden));
+        if (!form.hidden) label.focus();
+      } });
     const summary = h("summary", { text: "Deals" });
     const detailTitle = h("h2", { id: "inbox-deal-title" });
     const detailContent = h("div", { class: "deal-dialog-content" });
@@ -518,17 +524,48 @@
     const close = h("button", { class: "btn btn-ghost", type: "button", text: "Close", onclick: () => dialog.close() });
     const dialog = h("dialog", { class: "deal-dialog", "aria-labelledby": detailTitle.id },
       h("header", { class: "deal-dialog-header" }, detailTitle, close), detailContent, detailNote);
+    const editorStatus = h("div", { class: "deal-status-controls" });
+    const chooseDeal = h("select", { "aria-label": "Choose a deal" });
+    const edit = h("button", { class: "btn btn-ghost deal-edit-trigger", type: "button", text: "Edit Status", "aria-haspopup": "dialog", onclick: openEditor });
     const panel = h("details", { class: "inbox-deals" }, summary,
-      h("div", { class: "deal-body" }, note, retry, list, form,
+      h("div", { class: "deal-body" }, note, retry, list, edit,
         h("p", { class: "muted deal-help", text: "Deal status is for tracking only. It doesn’t send messages or log expenses or pickups." })), dialog);
-    let loaded = false, loading = false, saving = false, selectedDeal = null, detailKey = null;
+    let loaded = false, loading = false, saving = false, selectedDeal = null, detailKey = null, editing = false, deals = [];
     const keyFor = (deal) => String(deal.source_deal_id || deal.id);
+    const dealName = (index) => `Deal ${Math.floor(index / 26) + 1}${String.fromCharCode(65 + index % 26)}`;
+    function chosenDeal() { return deals.find((deal) => keyFor(deal) === chooseDeal.value); }
+    function updateEditor() {
+      const previous = chooseDeal.value;
+      chooseDeal.replaceChildren(...deals.map((deal, index) => h("option", { value: keyFor(deal),
+        text: `${dealName(index)} · ${deal.label} · ${day(deal.deal_date)}` })));
+      if (deals.some((deal) => keyFor(deal) === previous)) chooseDeal.value = previous;
+      editorStatus.replaceChildren(deals.length ? chooseDeal : h("p", { class: "muted", text: "No deals to edit yet. Add one below." }));
+      showStatusControls();
+    }
+    function openEditor() {
+      if (dialog.open) return;
+      editing = true;
+      detailTitle.textContent = "Edit Status";
+      detailNote.textContent = "";
+      detailNote.classList.remove("error");
+      form.hidden = true;
+      showAdd.setAttribute("aria-expanded", "false");
+      detailContent.replaceChildren(editorStatus, h("div", { class: "deal-add-block" }, showAdd, form));
+      updateEditor();
+      dialog.showModal();
+      if (!loaded) void load();
+    }
+    chooseDeal.addEventListener("change", showStatusControls);
     dialog.addEventListener("close", () => {
       if (dialog.open) return;
       const key = detailKey;
       detailKey = null;
       detailNote.textContent = "";
-      if (panel.open) $$(".deal-list-trigger", list).find((button) => button.dataset.dealKey === key)?.focus();
+      if (panel.open) {
+        if (editing) edit.focus();
+        else $$(".deal-list-trigger", list).find((button) => button.dataset.dealKey === key)?.focus();
+      }
+      editing = false;
     });
     function chooseAnchor(deal) {
       selectedDeal = deal;
@@ -559,12 +596,14 @@
         const data = await api(endpoint);
         if (!panel.isConnected) return;
         loaded = true;
-        form.hidden = false;
-        summary.textContent = `Deals (${data.deals.length})`;
-        list.replaceChildren(...data.deals.map(renderDeal));
+        deals = [...data.deals].sort((a, b) =>
+          String(a.deal_date).localeCompare(String(b.deal_date)) || keyFor(a).localeCompare(keyFor(b)));
+        summary.textContent = `Deals (${deals.length})`;
+        list.replaceChildren(...deals.map(renderDeal));
         if (dialog.open) {
-          const current = data.deals.find((deal) => keyFor(deal) === detailKey);
-          if (current) renderDealDetails(current);
+          const current = deals.find((deal) => keyFor(deal) === detailKey);
+          if (editing) updateEditor();
+          else if (current) renderDealDetails(current);
           else dialog.close();
         }
         clearMessage();
@@ -573,26 +612,33 @@
         if (!panel.isConnected) return;
         note.textContent = "Couldn’t load deals.";
         note.classList.add("error");
+        if (editing && dialog.open) {
+          detailNote.textContent = note.textContent;
+          detailNote.classList.add("error");
+        }
         retry.hidden = false;
       } finally { loading = false; }
     }
-    function renderDeal(deal) {
+    function renderDeal(deal, index) {
       const digest = [day(deal.deal_date), deal.agreed_amount != null ? money(deal.agreed_amount) : null,
         labels[deal.status] || "Unknown"].filter(Boolean).join(" · ");
       return h("li", { class: "deal-item" },
         h("button", { class: "deal-list-trigger", type: "button", "aria-haspopup": "dialog", "data-deal-key": keyFor(deal),
           onclick: () => {
+            editing = false;
             detailKey = keyFor(deal);
             detailNote.textContent = "";
             detailNote.classList.remove("error");
             renderDealDetails(deal);
             dialog.showModal();
           } },
-          h("span", { class: "deal-list-copy" }, h("strong", { text: deal.label }), h("small", { text: digest })),
+          h("span", { class: "deal-list-copy" }, h("strong", { text: dealName(index) }), h("small", { text: digest })),
           h("span", { class: "deal-list-arrow", "aria-hidden": "true", text: "›" })));
     }
-    function renderDealDetails(deal) {
-      detailTitle.textContent = deal.label;
+    function showStatusControls() {
+      $(".deal-save-row", editorStatus)?.remove();
+      const deal = chosenDeal();
+      if (!deal) return;
       const select = statusSelect(`Status for ${deal.label} on ${deal.deal_date}`, deal.status);
       const save = h("button", { class: "btn btn-ghost", type: "button", text: "Save", disabled: true });
       select.addEventListener("change", () => { save.disabled = select.value === deal.status; });
@@ -604,14 +650,18 @@
         try {
           const ok = await write({ action: deal.kind === "logged" ? "track_logged" : "update",
             id: deal.id, changed_at: deal.changed_at, status: select.value });
-          if (dialog.open && detailKey === keyFor(deal)) {
+          if (dialog.open && editing && chooseDeal.value === keyFor(deal)) {
             detailNote.textContent = note.textContent;
             detailNote.classList.toggle("error", !ok || note.classList.contains("error"));
-            if (!select.isConnected) $("select", detailContent)?.focus();
+            if (!select.isConnected) chooseDeal.focus();
           }
         } finally { select.disabled = false; save.disabled = select.value === deal.status; }
       });
-      const facts = [["Date", day(deal.deal_date)], ["Agreed price", deal.agreed_amount == null ? null : money(deal.agreed_amount)],
+      editorStatus.append(h("div", { class: "deal-row-controls deal-save-row" }, select, save));
+    }
+    function renderDealDetails(deal) {
+      detailTitle.textContent = `${dealName(deals.indexOf(deal))}: ${deal.label}`;
+      const facts = [["Date", day(deal.deal_date)], ["Status", labels[deal.status] || "Unknown"], ["Agreed price", deal.agreed_amount == null ? null : money(deal.agreed_amount)],
         ["Pickup location", deal.pickup_location], ["Source", deal.source_deal_id ? "Logged pickup" : null]];
       const jump = h("button", { class: "btn btn-red", type: "button", text: "Go to deal messages",
         onclick: async () => {
@@ -638,7 +688,6 @@
       detailContent.replaceChildren(
         h("dl", { class: "deal-dialog-facts" }, ...facts.filter(([, value]) => Boolean(value))
           .map(([label, value]) => h("div", {}, h("dt", { text: label }), h("dd", { text: value })))),
-        h("div", { class: "deal-row-controls" }, select, save),
         h("div", { class: "deal-dialog-actions" }, jump, linkButton));
     }
     async function write(body) {
@@ -665,8 +714,17 @@
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (!label.value.trim() || !date.value) return;
-      if (await write({ action: "create", label: label.value, date: date.value, status: status.value, amount: amount.value, location: location.value })) {
+      if (saving || loading) return;
+      const ok = await write({ action: "create", label: label.value, date: date.value, status: status.value, amount: amount.value, location: location.value });
+      if (ok) {
         label.value = ""; amount.value = ""; location.value = "";
+        form.hidden = true;
+        showAdd.setAttribute("aria-expanded", "false");
+        if (editing && dialog.open) showAdd.focus();
+      }
+      if (editing && dialog.open) {
+        detailNote.textContent = note.textContent;
+        detailNote.classList.toggle("error", !ok || note.classList.contains("error"));
       }
     });
     panel.addEventListener("toggle", () => { if (panel.open && !loaded) void load(); });
