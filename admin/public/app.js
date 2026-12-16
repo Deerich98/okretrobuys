@@ -39,7 +39,8 @@
   };
 
   async function api(path, opts = {}) {
-    const r = await fetch(`/api/${path}`, {
+    const prefix = path.startsWith("inbox-contact-status?") ? "/.netlify/functions/" : "/api/";
+    const r = await fetch(`${prefix}${path}`, {
       credentials: "same-origin",
       ...opts,
       headers: { "x-okrb-admin": "1", ...(opts.body ? { "content-type": "application/json" } : {}), ...(opts.headers || {}) },
@@ -370,6 +371,7 @@
     const qs = `${rangeQs()}&limit=60&offset=${inbox.offset}&state=${encodeURIComponent($("#lead-state").value)}&q=${encodeURIComponent($("#lead-q").value)}`;
     let d;
     try { d = await api(`leads?${qs}`); } catch (e) { if (seq === leadsSeq && e.status !== 401 && e.status !== 403) $("#lead-list").append(h("li", { class: "pad error", text: e.message })); return; }
+    await loadContactOverrides(d.leads);
     if (seq !== leadsSeq) return;
     inbox.offset += d.leads.length;
     $("#lead-more").hidden = d.leads.length < 60;
@@ -495,6 +497,17 @@
     negotiating: "Negotiating", secured: "Secured", scheduled: "Scheduled",
     completed: "Completed", throwaway: "Throwaway", ghosted: "Ghosted",
   };
+  async function loadContactOverrides(leads) {
+    const ids = [...new Set(leads.map(lead => lead.psid).filter(id => /^\d{1,30}$/.test(id || "")))];
+    if (!ids.length) return;
+    try {
+      const { statuses } = await api("inbox-contact-status?action=read", { method: "POST", body: JSON.stringify({ ids }) });
+      if (!statuses || typeof statuses !== "object") return;
+      for (const lead of leads) {
+        if (Object.hasOwn(statuses, String(lead.psid))) lead.contact_status_override = statuses[String(lead.psid)];
+      }
+    } catch { /* Display detected status if the independent overlay is unavailable. */ }
+  }
   const effectiveContactStatus = lead => lead.contact_status_override?.status || lead.funnel_state;
 
   function contactStatusEditor(threadId, lead, onSaved) {
@@ -771,6 +784,8 @@
       }
       return;
     }
+    if (request !== threadRequest || inbox.current !== threadId) return;
+    await loadContactOverrides([d.lead]);
     if (request !== threadRequest || inbox.current !== threadId) return;
     inbox.next = d.next;
     const msgs = h("div", { class: "msgs" });
