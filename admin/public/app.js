@@ -377,7 +377,7 @@
     for (const l of d.leads) {
       const b = h("button", { type: "button", "data-thread": l.thread_id || "", onclick: () => openThread(l.thread_id, b) },
         h("span", { class: "row1" }, h("span", { text: l.name || "Unknown" }), h("time", { datetime: l.last_message_at || "", text: ago(l.last_message_at) })),
-        h("span", { class: "row2" }, statePill(l.funnel_state),
+        h("span", { class: "row2" }, statePill(effectiveContactStatus(l)),
           l.window_open ? h("span", { class: "pill blue", text: "reply window open" }) : null,
           l.gate_state && l.gate_state !== "none" ? h("span", { class: "pill yellow", text: l.gate_state.replace(/_/g, " ") }) : null,
           l.is_converted ? h("span", { class: "pill green", text: "⭐ deal" }) : null,
@@ -490,7 +490,67 @@
     return card;
   }
 
-  function dealPanel(threadId, goTo, setPicking, selectionNote) {
+  const contactStatusLabels = {
+    started: "Started", awaiting_photos: "Awaiting photos", awaiting_price: "Awaiting price",
+    negotiating: "Negotiating", secured: "Secured", scheduled: "Scheduled",
+    completed: "Completed", throwaway: "Throwaway", ghosted: "Ghosted",
+  };
+  const effectiveContactStatus = lead => lead.contact_status_override?.status || lead.funnel_state;
+
+  function contactStatusEditor(threadId, lead, onSaved) {
+    const title = h("h2", { id: "inbox-contact-status-title", text: "Edit Status" });
+    const note = h("p", { class: "deal-result", role: "status" });
+    const select = h("select", { "aria-label": "Customer status" },
+      h("option", { value: "", text: "Use detected status" }),
+      Object.entries(contactStatusLabels).map(([value, text]) => h("option", { value, text })));
+    const save = h("button", { class: "btn btn-red", type: "submit", text: "Save", disabled: true });
+    const close = h("button", { class: "btn btn-ghost", type: "button", text: "Close", onclick: () => dialog.close() });
+    const form = h("form", { class: "deal-dialog-content" },
+      h("p", { class: "deal-help muted", text: "This updates the customer’s inbox label only. It won’t change deals, send messages, or affect automation." }),
+      select, h("div", { class: "deal-dialog-actions" }, save), note);
+    const dialog = h("dialog", { class: "deal-dialog", "aria-labelledby": title.id },
+      h("header", { class: "deal-dialog-header" }, title, close), form);
+    const current = () => lead.contact_status_override?.status || "";
+    let busy = false, needsReload = false;
+    function sync() {
+      select.disabled = busy || needsReload || lead.contact_status_override === undefined;
+      save.disabled = select.disabled || select.value === current();
+    }
+    select.addEventListener("change", sync);
+    const trigger = h("button", { class: "btn btn-ghost deal-edit-trigger", type: "button", text: "Edit Status", "aria-haspopup": "dialog",
+      onclick: () => {
+        select.value = current();
+        note.classList.remove("error");
+        note.textContent = needsReload ? "This status changed elsewhere. Reopen the conversation before editing."
+          : lead.contact_status_override === undefined ? "Customer status is unavailable. Reopen the conversation to try again."
+          : lead.contact_status_override ? "" : `Detected status: ${contactStatusLabels[lead.funnel_state] || "Unknown"}`;
+        sync();
+        dialog.showModal();
+      } });
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (save.disabled) return;
+      const previous = lead.contact_status_override;
+      const desired = select.value || null;
+      busy = true;
+      note.classList.remove("error");
+      note.textContent = "Saving…";
+      sync();
+      try {
+        const result = await api(`inbox-contact-status?id=${encodeURIComponent(threadId)}`, { method: "POST",
+          body: JSON.stringify({ status: desired, changed_at: previous?.changed_at || null }) });
+        lead.contact_status_override = result.status ? { status: result.status, changed_at: result.changed_at } : null;
+        if (dialog.isConnected) { onSaved(); dialog.close(); }
+      } catch (error) {
+        needsReload = error.status === 409;
+        note.textContent = needsReload ? "This status changed elsewhere. Reopen the conversation before editing." : "Couldn’t confirm the save. Try again.";
+        note.classList.add("error");
+      } finally { busy = false; sync(); }
+    });
+    return { dialog, trigger };
+  }
+
+  function dealPanel(threadId, goTo, setPicking, selectionNote, contactEditor) {
     const labels = { negotiating: "Negotiating", scheduled: "Scheduled", completed: "Completed", declined: "Declined", cancelled: "Cancelled" };
     const endpoint = `inbox-deals?id=${encodeURIComponent(threadId)}`;
     function statusSelect(name, value) {
@@ -511,12 +571,7 @@
     const list = h("ul", { class: "deal-list" });
     const retry = h("button", { class: "btn btn-ghost", type: "button", text: "Try again", hidden: true, onclick: () => void load() });
     const form = h("form", { id: "inbox-deal-add-form", class: "deal-form", hidden: true }, label, date, amount, location, status, add);
-    const showAdd = h("button", { class: "btn btn-ghost deal-add-trigger", type: "button", text: "Add Deal",
-      "aria-expanded": "false", "aria-controls": form.id, onclick: () => {
-        form.hidden = !form.hidden;
-        showAdd.setAttribute("aria-expanded", String(!form.hidden));
-        if (!form.hidden) label.focus();
-      } });
+    const addDeal = h("button", { class: "btn btn-ghost deal-add-trigger", type: "button", text: "Add Deal", "aria-haspopup": "dialog", onclick: openAdd });
     const summary = h("summary", { text: "Deals" });
     const detailTitle = h("h2", { id: "inbox-deal-title" });
     const detailContent = h("div", { class: "deal-dialog-content" });
@@ -524,48 +579,34 @@
     const close = h("button", { class: "btn btn-ghost", type: "button", text: "Close", onclick: () => dialog.close() });
     const dialog = h("dialog", { class: "deal-dialog", "aria-labelledby": detailTitle.id },
       h("header", { class: "deal-dialog-header" }, detailTitle, close), detailContent, detailNote);
-    const editorStatus = h("div", { class: "deal-status-controls" });
-    const chooseDeal = h("select", { "aria-label": "Choose a deal" });
-    const edit = h("button", { class: "btn btn-ghost deal-edit-trigger", type: "button", text: "Edit Status", "aria-haspopup": "dialog", onclick: openEditor });
     const panel = h("details", { class: "inbox-deals" }, summary,
-      h("div", { class: "deal-body" }, note, retry, list, edit,
-        h("p", { class: "muted deal-help", text: "Deal status is for tracking only. It doesn’t send messages or log expenses or pickups." })), dialog);
-    let loaded = false, loading = false, saving = false, selectedDeal = null, detailKey = null, editing = false, deals = [];
+      h("div", { class: "deal-body" }, note, retry, list,
+        h("div", { class: "deal-dialog-actions" }, addDeal, contactEditor?.trigger)), dialog, contactEditor?.dialog);
+    let loaded = false, loading = false, saving = false, selectedDeal = null, detailKey = null, adding = false, deals = [];
     const keyFor = (deal) => String(deal.source_deal_id || deal.id);
     const dealName = (index) => `Deal ${Math.floor(index / 26) + 1}${String.fromCharCode(65 + index % 26)}`;
-    function chosenDeal() { return deals.find((deal) => keyFor(deal) === chooseDeal.value); }
-    function updateEditor() {
-      const previous = chooseDeal.value;
-      chooseDeal.replaceChildren(...deals.map((deal, index) => h("option", { value: keyFor(deal),
-        text: `${dealName(index)} · ${deal.label} · ${day(deal.deal_date)}` })));
-      if (deals.some((deal) => keyFor(deal) === previous)) chooseDeal.value = previous;
-      editorStatus.replaceChildren(deals.length ? chooseDeal : h("p", { class: "muted", text: "No deals to edit yet. Add one below." }));
-      showStatusControls();
-    }
-    function openEditor() {
+    function openAdd() {
       if (dialog.open) return;
-      editing = true;
-      detailTitle.textContent = "Edit Status";
+      adding = true;
+      detailTitle.textContent = "Add Deal";
       detailNote.textContent = "";
       detailNote.classList.remove("error");
-      form.hidden = true;
-      showAdd.setAttribute("aria-expanded", "false");
-      detailContent.replaceChildren(editorStatus, h("div", { class: "deal-add-block" }, showAdd, form));
-      updateEditor();
+      form.hidden = false;
+      detailContent.replaceChildren(h("div", { class: "deal-add-block" }, form));
       dialog.showModal();
+      label.focus();
       if (!loaded) void load();
     }
-    chooseDeal.addEventListener("change", showStatusControls);
     dialog.addEventListener("close", () => {
       if (dialog.open) return;
       const key = detailKey;
       detailKey = null;
       detailNote.textContent = "";
       if (panel.open) {
-        if (editing) edit.focus();
+        if (adding) addDeal.focus();
         else $$(".deal-list-trigger", list).find((button) => button.dataset.dealKey === key)?.focus();
       }
-      editing = false;
+      adding = false;
     });
     function chooseAnchor(deal) {
       selectedDeal = deal;
@@ -600,10 +641,9 @@
           String(a.deal_date).localeCompare(String(b.deal_date)) || keyFor(a).localeCompare(keyFor(b)));
         summary.textContent = `Deals (${deals.length})`;
         list.replaceChildren(...deals.map(renderDeal));
-        if (dialog.open) {
+        if (dialog.open && !adding) {
           const current = deals.find((deal) => keyFor(deal) === detailKey);
-          if (editing) updateEditor();
-          else if (current) renderDealDetails(current);
+          if (current) renderDealDetails(current);
           else dialog.close();
         }
         clearMessage();
@@ -612,7 +652,7 @@
         if (!panel.isConnected) return;
         note.textContent = "Couldn’t load deals.";
         note.classList.add("error");
-        if (editing && dialog.open) {
+        if (adding && dialog.open) {
           detailNote.textContent = note.textContent;
           detailNote.classList.add("error");
         }
@@ -625,7 +665,7 @@
       return h("li", { class: "deal-item" },
         h("button", { class: "deal-list-trigger", type: "button", "aria-haspopup": "dialog", "data-deal-key": keyFor(deal),
           onclick: () => {
-            editing = false;
+            adding = false;
             detailKey = keyFor(deal);
             detailNote.textContent = "";
             detailNote.classList.remove("error");
@@ -634,30 +674,6 @@
           } },
           h("span", { class: "deal-list-copy" }, h("strong", { text: dealName(index) }), h("small", { text: digest })),
           h("span", { class: "deal-list-arrow", "aria-hidden": "true", text: "›" })));
-    }
-    function showStatusControls() {
-      $(".deal-save-row", editorStatus)?.remove();
-      const deal = chosenDeal();
-      if (!deal) return;
-      const select = statusSelect(`Status for ${deal.label} on ${deal.deal_date}`, deal.status);
-      const save = h("button", { class: "btn btn-ghost", type: "button", text: "Save", disabled: true });
-      select.addEventListener("change", () => { save.disabled = select.value === deal.status; });
-      save.addEventListener("click", async () => {
-        if (saving || loading) return;
-        save.disabled = true; select.disabled = true;
-        detailNote.classList.remove("error");
-        detailNote.textContent = "Saving…";
-        try {
-          const ok = await write({ action: deal.kind === "logged" ? "track_logged" : "update",
-            id: deal.id, changed_at: deal.changed_at, status: select.value });
-          if (dialog.open && editing && chooseDeal.value === keyFor(deal)) {
-            detailNote.textContent = note.textContent;
-            detailNote.classList.toggle("error", !ok || note.classList.contains("error"));
-            if (!select.isConnected) chooseDeal.focus();
-          }
-        } finally { select.disabled = false; save.disabled = select.value === deal.status; }
-      });
-      editorStatus.append(h("div", { class: "deal-row-controls deal-save-row" }, select, save));
     }
     function renderDealDetails(deal) {
       detailTitle.textContent = `${dealName(deals.indexOf(deal))}: ${deal.label}`;
@@ -718,11 +734,9 @@
       const ok = await write({ action: "create", label: label.value, date: date.value, status: status.value, amount: amount.value, location: location.value });
       if (ok) {
         label.value = ""; amount.value = ""; location.value = "";
-        form.hidden = true;
-        showAdd.setAttribute("aria-expanded", "false");
-        if (editing && dialog.open) showAdd.focus();
+        if (adding && dialog.open) dialog.close();
       }
-      if (editing && dialog.open) {
+      if (adding && dialog.open) {
         detailNote.textContent = note.textContent;
         detailNote.classList.toggle("error", !ok || note.classList.contains("error"));
       }
@@ -764,7 +778,15 @@
       h("span", { class: "deal-selection-text", role: "status" }),
       h("button", { class: "btn btn-ghost deal-cancel-link", type: "button", text: "Cancel" }));
     box.classList.remove("choosing-deal-message");
-    const deals = dealPanel(threadId, jumpToDeal, (on) => box.classList.toggle("choosing-deal-message", on), selection);
+    const lead = d.lead;
+    const badge = h("span", {}, statePill(effectiveContactStatus(lead)));
+    const contactEditor = contactStatusEditor(threadId, lead, () => {
+      badge.replaceChildren(statePill(effectiveContactStatus(lead)));
+      const row = $$("#lead-list button[data-thread]").find(button => button.dataset.thread === threadId);
+      const pill = row && $(".row2 > :first-child", row);
+      if (pill) pill.replaceWith(statePill(effectiveContactStatus(lead)));
+    });
+    const deals = dealPanel(threadId, jumpToDeal, (on) => box.classList.toggle("choosing-deal-message", on), selection, contactEditor);
     function linkMessage(id, cursor) { return deals.link(id, cursor); }
 
     async function jumpToDeal(deal, onFound) {
@@ -808,7 +830,7 @@
     const l = d.lead;
     const head = h("div", { class: "thread-head" }, mobileBack(),
       h("div", { class: "thread-identity" }, h("h3", { text: l.name || "Unknown" }),
-        h("div", { class: "row2", style: "display:flex;gap:6px;flex-wrap:wrap;margin-top:4px" }, statePill(l.funnel_state),
+        h("div", { class: "row2", style: "display:flex;gap:6px;flex-wrap:wrap;margin-top:4px" }, badge,
           l.gate_state && l.gate_state !== "none" ? h("span", { class: "pill yellow", text: l.gate_state.replace(/_/g, " ") }) : null,
           l.agreed_price_usd != null ? h("span", { class: "pill", text: `agreed ${money(l.agreed_price_usd)}` }) : null,
           l.meet_at ? h("span", { class: "pill", text: `meet ${dt(l.meet_at)}` }) : null,

@@ -19,6 +19,7 @@
 //   SWEEPER_PUSH_SECRET
 import { getStore } from "@netlify/blobs";
 import { inboxDealsRoute } from "../lib/inbox-deals.mjs";
+import { attachContactStatuses, inboxContactStatusRoute } from "../lib/inbox-contact-status.mjs";
 import { funnelRoute } from "../lib/funnel.mjs";
 
 const GRAPH = "https://graph.facebook.com/v21.0";
@@ -302,6 +303,7 @@ async function leads(gate, url) {
   const rows = await rest(gate.token, p);
   const now = Date.now();
   for (const l of rows) l.window_open = !!l.last_inbound_at && now - Date.parse(l.last_inbound_at) < WINDOW_MS;
+  await attachContactStatuses(gate, rows, { env, restSafe });
   return json(200, { leads: rows }, { "set-cookie": gate.setCookies });
 }
 
@@ -371,6 +373,7 @@ async function thread(gate, url) {
   } else {
     win = windowFrom(messages);
   }
+  if (!url.searchParams.get("after")) await attachContactStatuses(gate, [lead], { env, restSafe });
   return json(200, {
     lead,
     messages,
@@ -582,6 +585,7 @@ export default async (req) => {
     if (route === "insights" && req.method === "GET") return await insights(gate, url);
     if (route === "leads" && req.method === "GET") return await leads(gate, url);
     if (route === "thread" && req.method === "GET") return await thread(gate, url);
+    if (route === "inbox-contact-status") return await inboxContactStatusRoute(req, gate, { env, json, sameOriginWrite });
     if (route === "inbox-deals") return await inboxDealsRoute(req, gate, { env, json, sameOriginWrite, verifyMessage: verifyDealMessage });
     if (route === "reply" && req.method === "POST") return await reply(gate, req);
     if (route === "reviews" && req.method === "GET") {
