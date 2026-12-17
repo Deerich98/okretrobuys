@@ -409,7 +409,8 @@
 
   let reviewPoll;
   function renderReview(draft, threadId, windowOpen, coaching, refresh) {
-    const card = h("article", { class: `shadow-reply status-${draft.status}`, "data-review": draft.id });
+    const automatic = draft.status === "sent" && draft.detail === "Automatic reply";
+    const card = h("article", { class: automatic ? "msg page auto-reply-coaching" : `shadow-reply status-${draft.status}`, "data-review": draft.id });
     const note = h("p", { class: "note", role: "status" });
     const editor = h("div", { class: "review-editor" });
     const body = h("div", { class: "shadow-text", text: draft.text });
@@ -471,7 +472,7 @@
       const scope = h("select", { "aria-label": "Coaching applies to" },
         h("option", { value: "general", text: "Similar situations in future threads" }),
         h("option", { value: "answer", text: "This answer in this thread" }));
-      editor.replaceChildren(h("p", { class: "note", text: "Uses this proposal and all preceding messages and pictures. Newer coaching supersedes conflicting older guidance. Saving coaching does not send a reply." }), scope, ta,
+      editor.replaceChildren(h("p", { class: "note", text: "Uses this reply and the earlier messages and pictures. Newer coaching supersedes conflicting older guidance. Saving coaching does not send a reply." }), scope, ta,
         h("div", { class: "review-actions" },
           h("button", { class: "btn btn-red", type: "button", text: "Save coaching", onclick: async () => {
             if (await act("coach", { text: ta.value, scope: scope.value })) { delete card.dataset.editing; refresh(); }
@@ -484,7 +485,7 @@
     } else if (["sending", "uncertain"].includes(draft.status)) {
       note.textContent = draft.status === "sending" ? "Sending…" : "Delivery could not be confirmed. Check Messenger before sending anything else.";
     } else if (draft.detail) note.textContent = draft.detail;
-    card.append(h("div", { class: "review-heading" }, h("strong", { text: "Shadow reply" }), status, h("time", { text: dt(draft.created_at) })), body);
+    card.append(h("div", { class: "review-heading" }, h("strong", { text: automatic ? "Automatic reply coaching" : "Shadow reply" }), status, h("time", { text: dt(draft.created_at) })), automatic ? null : body);
     if (draft.text !== draft.original_text) card.append(h("details", {}, h("summary", { text: "Original proposal" }), h("p", { class: "shadow-text", text: draft.original_text })));
     const lessons = coaching.filter((c) => String(c.review_id) === String(draft.id));
     if (lessons.length) card.append(h("details", {}, h("summary", { text: `Coaching (${lessons.length})` }), lessons.map((c) => h("p", { class: "shadow-text", text: `${dt(c.created_at)} · ${c.scope === "general" ? "Similar situations" : "This answer"}\n${c.instruction}` }))));
