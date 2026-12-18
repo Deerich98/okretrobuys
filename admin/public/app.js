@@ -56,6 +56,7 @@
 
   // ── auth ──────────────────────────────────────────────────────────────────
   function showLogin(msg) {
+    closePhotoGallery();
     $("#app").hidden = true;
     $("#login").hidden = false;
     const e = $("#login-error");
@@ -92,7 +93,22 @@
     return { from: iso(d), to: iso(today) };
   }
   const rangeQs = () => { const r = rangeDates(); return `from=${r.from}&to=${r.to}`; };
+  const inboxDateToggle = $("#inbox-date-toggle");
+  function setInboxDatesOpen(open) {
+    if (!inboxDateToggle) return;
+    inboxDateToggle.setAttribute("aria-expanded", String(open));
+    inboxDateToggle.closest(".topbar").classList.toggle("inbox-dates-open", open);
+  }
+  inboxDateToggle?.addEventListener("click", () => {
+    setInboxDatesOpen(inboxDateToggle.getAttribute("aria-expanded") !== "true");
+  });
   function paintFilters() {
+    const rangeButton = $$("#filters button").find((b) => b.dataset.range === state.range);
+    if (inboxDateToggle) {
+      const label = rangeButton?.textContent.trim() || "Custom dates";
+      inboxDateToggle.textContent = label;
+      inboxDateToggle.setAttribute("aria-label", `Inbox date range: ${label}`);
+    }
     $$("#filters button").forEach((b) => b.classList.toggle("active", b.dataset.range === state.range));
     const r = rangeDates();
     $("#from").value = r.from; $("#to").value = r.to;
@@ -107,6 +123,8 @@
   const TITLES = { insights: "Insights", inbox: "Inbox", sweeper: "Sweeper", funnel: "Leads & Funnel" };
   function setTab(t) {
     state.tab = TITLES[t] ? t : "insights";
+    $("#app").dataset.adminTab = state.tab;
+    if (state.tab !== "inbox") { closePhotoGallery(); setInboxDatesOpen(false); }
     if (state.tab !== "inbox") returnToMobileInbox({ restoreFocus: false });
     $$(".side-nav a").forEach((a) => a.classList.toggle("active", a.dataset.tab === (state.tab === "funnel" ? "insights" : state.tab)));
     for (const k of Object.keys(TITLES)) $(`#tab-${k}`).hidden = k !== state.tab;
@@ -287,7 +305,7 @@
   // ── inbox ─────────────────────────────────────────────────────────────────
   const STATES = ["started", "awaiting_photos", "awaiting_price", "negotiating", "secured", "scheduled", "completed", "throwaway", "ghosted"];
   for (const s of STATES) $("#lead-state").append(h("option", { value: s, text: s.replace(/_/g, " ") }));
-  const inbox = { offset: 0, current: null, next: null };
+  const inbox = { current: null, next: null };
   let qTimer;
   const phoneInbox = window.matchMedia("(max-width: 860px)");
   let mobileLeadButton = null;
@@ -321,6 +339,7 @@
   }
 
   function returnToMobileInbox({ restoreFocus = true } = {}) {
+    closePhotoGallery();
     const panel = $("#tab-inbox");
     if (!panel.classList.contains("mobile-thread-open")) return;
     panel.classList.remove("mobile-thread-open");
@@ -334,6 +353,7 @@
     inbox.next = null;
     const active = $("#lead-list button.active");
     active?.classList.remove("active");
+    unobserveAvatars($("#thread"));
     $("#thread").replaceChildren(h("p", { class: "muted pad", text: "Pick a conversation." }));
     if (restoreFocus) {
       const list = $("#lead-list");
@@ -364,20 +384,81 @@
   $("#lead-more").addEventListener("click", () => loadLeads(false));
   const statePill = (s) => h("span", { class: `pill ${s === "completed" || s === "secured" || s === "scheduled" ? "green" : s === "ghosted" ? "red" : ""}`, text: (s || "").replace(/_/g, " ") });
 
-  let leadsSeq = 0;
-  async function loadLeads(reset) {
-    const seq = reset ? ++leadsSeq : leadsSeq;
-    if (reset) { inbox.offset = 0; $("#lead-list").replaceChildren(); }
-    const qs = `${rangeQs()}&limit=60&offset=${inbox.offset}&state=${encodeURIComponent($("#lead-state").value)}&q=${encodeURIComponent($("#lead-q").value)}`;
-    let d;
-    try { d = await api(`leads?${qs}`); } catch (e) { if (seq === leadsSeq && e.status !== 401 && e.status !== 403) $("#lead-list").append(h("li", { class: "pad error", text: e.message })); return; }
-    await loadContactOverrides(d.leads);
-    if (seq !== leadsSeq) return;
-    inbox.offset += d.leads.length;
-    $("#lead-more").hidden = d.leads.length < 60;
-    if (reset && !d.leads.length) $("#lead-list").append(h("li", { class: "pad muted", text: "No conversations in this range." }));
-    for (const l of d.leads) {
-      const b = h("button", { type: "button", "data-thread": l.thread_id || "", onclick: () => openThread(l.thread_id, b) },
+  let leadsSeq = 0, leadsPending = false, leadSignature = "", loadedLeadPages = 1;
+  const LEADS_PAGE = 60;
+  const leadQuery = () => `${rangeQs()}&state=${encodeURIComponent($("#lead-state").value)}&q=${encodeURIComponent($("#lead-q").value)}`;
+  const inboxOnScreen = () => !document.hidden && !$("#app").hidden && state.tab === "inbox";
+  const refreshInboxLeads = () => {
+    if (inboxOnScreen() && !leadsPending) void loadLeads(true, { quiet: true });
+  };
+  window.addEventListener("focus", refreshInboxLeads);
+  document.addEventListener("visibilitychange", refreshInboxLeads);
+  // Stay quiet while hidden, and never fetch or mark a Messenger thread as seen.
+  setInterval(refreshInboxLeads, 15000);
+
+  async function loadLeads(reset, { quiet = false } = {}) {
+    if (quiet && leadsPending || !reset && leadsPending) return;
+    const seq = ++leadsSeq;
+    const query = leadQuery();
+    const list = $("#lead-list");
+    const more = $("#lead-more");
+    leadsPending = true;
+    if (reset && !quiet) {
+      loadedLeadPages = 1;
+      leadSignature = "";
+      unobserveAvatars(list);
+      list.replaceChildren();
+      list.scrollTop = 0;
+      more.hidden = true;
+    }
+    const nextPages = reset ? loadedLeadPages : loadedLeadPages + 1;
+    let leads = [], lastPage = [], fetchedPages = 0;
+    try {
+      for (let page = 0; page < nextPages; page++) {
+        const results = await api(`leads?${query}&limit=${LEADS_PAGE}&offset=${page * LEADS_PAGE}`);
+        if (seq !== leadsSeq || query !== leadQuery() || state.tab !== "inbox") return;
+        lastPage = results.leads;
+        fetchedPages++;
+        leads.push(...lastPage);
+        if (lastPage.length < LEADS_PAGE) break;
+      }
+      // Preserve the per-customer override on both explicit and quiet refreshes.
+      for (let offset = 0; offset < leads.length; offset += 200) {
+        await loadContactOverrides(leads.slice(offset, offset + 200));
+        if (seq !== leadsSeq || query !== leadQuery() || state.tab !== "inbox") return;
+      }
+    } catch (e) {
+      if (seq === leadsSeq && query === leadQuery() && state.tab === "inbox" &&
+          !quiet && e.status !== 401 && e.status !== 403) list.append(h("li", { class: "pad error", text: e.message }));
+      return;
+    } finally {
+      if (seq === leadsSeq) leadsPending = false;
+    }
+    loadedLeadPages = fetchedPages;
+    more.hidden = lastPage.length < LEADS_PAGE;
+    // Changes across a page boundary must not show the same contact twice.
+    leads = [...new Map(leads.map((l) => [l.psid || l.thread_id, l])).values()];
+    const signature = JSON.stringify(leads);
+    if (signature === leadSignature) {
+      for (const time of $$("time[datetime]", list)) {
+        const label = ago(time.dateTime);
+        if (time.textContent !== label) time.textContent = label;
+      }
+      return;
+    }
+    leadSignature = signature;
+    const scrollTop = list.scrollTop;
+    const listTop = list.getBoundingClientRect().top;
+    const focusId = list.contains(document.activeElement) ? document.activeElement.dataset.thread : null;
+    const anchor = scrollTop > 4 ? $$("button[data-thread]", list)
+      .find((b) => b.getBoundingClientRect().bottom > listTop && b.dataset.thread) : null;
+    const anchorId = anchor?.dataset.thread;
+    const anchorTop = anchor?.getBoundingClientRect().top;
+    const fragment = document.createDocumentFragment();
+    if (!leads.length) fragment.append(h("li", { class: "pad muted", text: "No conversations in this range." }));
+    for (const l of leads) {
+      const b = h("button", { type: "button", "data-thread": l.thread_id || "", class: l.thread_id && l.thread_id === inbox.current ? "active" : "", onclick: () => openThread(l.thread_id, b) },
+        contactAvatar(l.name, l.thread_id),
         h("span", { class: "row1" }, h("span", { text: l.name || "Unknown" }), h("time", { datetime: l.last_message_at || "", text: ago(l.last_message_at) })),
         h("span", { class: "row2" }, statePill(effectiveContactStatus(l)),
           l.window_open ? h("span", { class: "pill blue", text: "reply window open" }) : null,
@@ -385,11 +466,212 @@
           l.is_converted ? h("span", { class: "pill green", text: "⭐ deal" }) : null,
           l.last_media_at ? h("span", { class: "pill", text: "📷 photos" }) : null));
       if (!l.thread_id) b.disabled = true;
-      $("#lead-list").append(h("li", {}, b));
+      fragment.append(h("li", {}, b));
     }
+    unobserveAvatars(list);
+    list.replaceChildren(fragment);
+    const retained = $$("button[data-thread]", list);
+    if (anchorId) {
+      const replacement = retained.find((b) => b.dataset.thread === anchorId);
+      list.scrollTop = replacement ? list.scrollTop + replacement.getBoundingClientRect().top - anchorTop : scrollTop;
+    } else list.scrollTop = scrollTop;
+    if (focusId) retained.find((b) => b.dataset.thread === focusId)?.focus({ preventScroll: true });
   }
 
-  function renderAttachment(a) {
+  const avatarCache = new Map(), avatarPending = new Map();
+  let avatarWorkers = 0;
+  const avatarTasks = [];
+  function runAvatarTasks() {
+    while (avatarWorkers < 3 && avatarTasks.length) {
+      const task = avatarTasks.shift();
+      avatarWorkers++;
+      api(`avatar?id=${encodeURIComponent(task.id)}`)
+        .then((data) => data.url || null, () => null)
+        .then((url) => {
+          avatarCache.delete(task.id);
+          avatarCache.set(task.id, { url, until: Date.now() + (url ? 15 * 60_000 : 3 * 60_000) });
+          if (avatarCache.size > 180) avatarCache.delete(avatarCache.keys().next().value);
+          task.resolve(url);
+        }).finally(() => {
+          avatarWorkers--;
+          avatarPending.delete(task.id);
+          runAvatarTasks();
+        });
+    }
+  }
+  function unobserveAvatars(root) {
+    if (avatarObserver) $$(".contact-avatar", root).forEach((el) => avatarObserver.unobserve(el));
+  }
+  function paintAvatar(el) {
+    const id = el.dataset.avatarThread;
+    if (!id || !el.isConnected || el.querySelector("img")) return;
+    const cached = avatarCache.get(id);
+    let result;
+    if (cached && cached.until > Date.now()) result = Promise.resolve(cached.url);
+    else if (avatarPending.has(id)) result = avatarPending.get(id);
+    else {
+      // Scrolling through the list should not accumulate an unbounded queue.
+      if (avatarTasks.length >= 24) return;
+      result = new Promise((resolve) => avatarTasks.push({ id, resolve }));
+      avatarPending.set(id, result);
+      runAvatarTasks();
+    }
+    void result.then((url) => {
+      if (el.isConnected) applyAvatarImage(el, url);
+    });
+  }
+  function applyAvatarImage(el, url) {
+    if (!url || el.querySelector("img")) return;
+    const img = h("img", { src: url, alt: "", referrerpolicy: "no-referrer", decoding: "async" });
+    img.addEventListener("error", () => img.remove(), { once: true });
+    el.append(img);
+  }
+  const avatarObserver = typeof IntersectionObserver === "function"
+    ? new IntersectionObserver((items) => {
+      for (const e of items) if (e.isIntersecting) {
+        avatarObserver.unobserve(e.target);
+        paintAvatar(e.target);
+      }
+    }) : null;
+  function contactAvatar(name, threadId) {
+    const initials = String(name || "").trim().split(/\s+/u).slice(0, 2)
+      .map((word) => Array.from(word)[0] || "").join("").toLocaleUpperCase() || "?";
+    const el = h("span", { class: "contact-avatar", "aria-hidden": "true", "data-avatar-thread": threadId || null, text: initials });
+    if (threadId) {
+      const cached = avatarCache.get(threadId);
+      if (cached && cached.until > Date.now()) applyAvatarImage(el, cached.url);
+      else if (avatarObserver) avatarObserver.observe(el);
+      else setTimeout(() => paintAvatar(el), 0);
+    }
+    return el;
+  }
+
+  let activePhotoGallery = null;
+  function closePhotoGallery() { activePhotoGallery?.dismiss(); }
+
+  function openPhotoGallery(origin, list, hasOlder, loadOlder) {
+    closePhotoGallery();
+    let current = origin, loading = false, gesture = null;
+    const close = h("button", { type: "button", class: "btn gallery-close", text: "Close", "aria-label": "Close photo gallery", onclick: closePhotoGallery });
+    const title = h("h2", { text: "Conversation photos", id: "thread-gallery-title" });
+    const date = h("time", { class: "gallery-date" });
+    const counter = h("span", { class: "gallery-counter" });
+    const status = h("p", { class: "gallery-status", role: "status" });
+    const stage = h("div", { class: "gallery-stage" });
+    const prev = h("button", { type: "button", class: "btn", text: "‹ Older", "aria-label": "Previous photo", onclick: () => void step(-1) });
+    const next = h("button", { type: "button", class: "btn", text: "Newer ›", "aria-label": "Next photo", onclick: () => void step(1) });
+    const dialog = h("dialog", { class: "thread-gallery", "aria-labelledby": "thread-gallery-title" },
+      h("div", { class: "gallery-top" }, title, close), stage,
+      h("div", { class: "gallery-controls" }, prev, h("div", { class: "gallery-meta", "aria-live": "polite" }, date, counter), next),
+      status);
+    const photos = () => $$("button[data-thread-photo]", list);
+    function paint() {
+      const all = photos();
+      const index = all.indexOf(current);
+      if (index < 0) { dismiss(); return; }
+      const at = current.dataset.photoAt;
+      if (at && Number.isFinite(Date.parse(at))) {
+        date.dateTime = at;
+        date.textContent = new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+      } else { date.removeAttribute("datetime"); date.textContent = "Date unavailable"; }
+      counter.textContent = `${index + 1} / ${all.length}${hasOlder() ? " loaded" : ""}`;
+      prev.disabled = loading || (index === 0 && !hasOlder());
+      next.disabled = loading || index === all.length - 1;
+      const photo = h("img", { src: current.dataset.threadPhoto, alt: current.dataset.photoLabel || "Conversation photo", referrerpolicy: "no-referrer", draggable: "false" });
+      photo.addEventListener("error", () => {
+        if (!photo.isConnected) return;
+        const fallback = current.dataset.photoPreview;
+        if (fallback && fallback !== photo.getAttribute("src")) { photo.src = fallback; return; }
+        photo.remove();
+        status.textContent = "This photo couldn’t be loaded.";
+      });
+      stage.replaceChildren(photo);
+    }
+    async function step(delta) {
+      if (loading || !dialog.open) return;
+      status.textContent = "";
+      let all = photos(), target = all[all.indexOf(current) + delta];
+      if (!target && delta < 0 && hasOlder()) {
+        loading = true; prev.disabled = true; next.disabled = true;
+        status.textContent = "Looking for older photos…";
+        try {
+          for (let i = 0; i < 3 && !target && dialog.open && hasOlder(); i++) {
+            if (!(await loadOlder())) break;
+            all = photos();
+            target = all[all.indexOf(current) - 1];
+          }
+          status.textContent = target ? "" : hasOlder() ? "No photos in those messages. Tap Older to keep looking." : "No older photos.";
+        } catch { status.textContent = "Couldn’t load older messages. Try again."; }
+        finally { loading = false; }
+      }
+      if (!dialog.open) return;
+      if (target) current = target;
+      paint();
+    }
+    // The installed iPhone web app can cancel pointer events during a touch
+    // gesture. Track the touch itself and only take over horizontal movement.
+    const gestureSurface = dialog;
+    gestureSurface.addEventListener("touchstart", (event) => {
+      if (!stage.contains(event.target) || event.touches.length !== 1) { gesture = null; return; }
+      const finger = event.touches[0];
+      gesture = { id: finger.identifier, x: finger.clientX, y: finger.clientY, axis: null };
+    }, { passive: true });
+    gestureSurface.addEventListener("touchmove", (event) => {
+      if (!gesture) return;
+      if (event.touches.length !== 1) { gesture = null; return; }
+      const finger = event.touches[0];
+      if (finger.identifier !== gesture.id) { gesture = null; return; }
+      const dx = Math.abs(finger.clientX - gesture.x), dy = Math.abs(finger.clientY - gesture.y);
+      if (!gesture.axis && Math.max(dx, dy) >= 9) gesture.axis = dx > dy * 1.2 ? "x" : "y";
+      if (gesture.axis === "x" && event.cancelable) event.preventDefault();
+    }, { passive: false });
+    gestureSurface.addEventListener("touchend", (event) => {
+      const start = gesture;
+      gesture = null;
+      if (!start || start.axis === "y" || event.touches.length) return;
+      const end = Array.from(event.changedTouches).find((finger) => finger.identifier === start.id);
+      if (!end) return;
+      const dx = end.clientX - start.x, dy = end.clientY - start.y;
+      if (Math.abs(dx) >= 30 && Math.abs(dx) > Math.abs(dy) * 1.2) void step(dx < 0 ? 1 : -1);
+    }, { passive: true });
+    gestureSurface.addEventListener("touchcancel", () => { gesture = null; }, { passive: true });
+    function galleryKeys(event) {
+      if (!dialog.open || activePhotoGallery?.dialog !== dialog || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      if (!event.repeat) void step(event.key === "ArrowLeft" ? -1 : 1);
+    }
+    window.addEventListener("keydown", galleryKeys, true);
+    function finish() {
+      window.removeEventListener("keydown", galleryKeys, true);
+      dialog.remove();
+      if (activePhotoGallery?.dialog === dialog) {
+        activePhotoGallery = null;
+        if (origin.isConnected) origin.focus({ preventScroll: true });
+      }
+    }
+    function dismiss() {
+      if (dialog.open) dialog.close();
+      finish();
+    }
+    dialog.addEventListener("cancel", (event) => { event.preventDefault(); dismiss(); });
+    dialog.addEventListener("close", finish, { once: true });
+    document.body.append(dialog);
+    activePhotoGallery = { dialog, dismiss };
+    dialog.showModal();
+    paint();
+    close.focus({ preventScroll: true });
+  }
+
+  function renderAttachment(a, at, openPhoto) {
+    if (a.type === "image" && (a.url || a.preview) && openPhoto) {
+      const label = a.name || "Conversation photo";
+      const btn = h("button", { type: "button", class: "thread-photo", "aria-label": `Open ${label}`,
+        "data-thread-photo": a.url || a.preview, "data-photo-at": at || "",
+        "data-photo-label": label, "data-photo-preview": a.preview || null, onclick: () => openPhoto(btn) },
+        h("img", { src: a.preview || a.url, alt: label, loading: "lazy", referrerpolicy: "no-referrer" }));
+      return btn;
+    }
     if (a.type === "image" || a.type === "sticker") {
       return h("a", { href: a.url || a.preview, target: "_blank", rel: "noopener noreferrer" },
         h("img", { src: a.preview || a.url, alt: a.name || "photo", loading: "lazy", referrerpolicy: "no-referrer" }));
@@ -398,10 +680,12 @@
     if (a.url) return h("a", { href: a.url, target: "_blank", rel: "noopener noreferrer", class: "pill", text: a.name || a.type });
     return h("span", { class: "pill", text: a.name || a.type });
   }
-  function renderMsg(m, linkMessage, pageCursor = "") {
-    return h("div", { class: `msg${m.from_page ? " page" : ""}`, "data-message-id": m.id || null, "data-message-at": m.at || null, tabindex: "-1" },
+  function renderMsg(m, threadId, contactName, openPhoto, linkMessage, pageCursor = "") {
+    return h("div", { class: `msg${m.from_page ? " page" : " contact-msg"}`, "data-message-id": m.id || null,
+      "data-message-at": m.at || null, tabindex: "-1" },
+      m.from_page ? null : contactAvatar(contactName || m.from_name, threadId),
       m.text ? h("div", { class: "bubble", text: m.text }) : null,
-      m.attachments.length ? h("div", { class: "atts" }, m.attachments.map(renderAttachment)) : null,
+      m.attachments.length ? h("div", { class: "atts" }, m.attachments.map((a) => renderAttachment(a, m.at, openPhoto))) : null,
       h("div", { class: "meta", text: `${m.from_page ? "Oklahoma Retro Buys" : m.from_name || ""} · ${dt(m.at)}` }),
       m.id && linkMessage ? h("button", { type: "button", class: "btn btn-ghost deal-link-here",
         text: "Link this message", onclick: () => void linkMessage(m.id, pageCursor) }) : null);
@@ -761,6 +1045,7 @@
 
   async function openThread(threadId, btn) {
     if (!threadId) return;
+    closePhotoGallery();
     clearTimeout(reviewPoll);
     $$("#lead-list button.active").forEach((x) => x.classList.remove("active"));
     btn?.classList.add("active");
@@ -771,6 +1056,7 @@
     const wasOpen = $("#tab-inbox").classList.contains("mobile-thread-open");
     showMobileThread(threadId, btn);
     const label = $(".row1 span", btn || document.createElement("span"))?.textContent || "Conversation";
+    unobserveAvatars(box);
     box.replaceChildren(mobile
       ? mobileThreadStatus(label, "Loading conversation…")
       : h("p", { class: "muted pad", text: "Loading conversation…" }));
@@ -790,6 +1076,7 @@
     if (request !== threadRequest || inbox.current !== threadId) return;
     inbox.next = d.next;
     const msgs = h("div", { class: "msgs" });
+    const openPhoto = (button) => openPhotoGallery(button, msgs, () => Boolean(inbox.next) && request === threadRequest, loadOlder);
     const selection = h("div", { class: "deal-selection", hidden: true },
       h("span", { class: "deal-selection-text", role: "status" }),
       h("button", { class: "btn btn-ghost deal-cancel-link", type: "button", text: "Cancel" }));
@@ -839,7 +1126,7 @@
     const older = h("button", { class: "btn btn-ghost", type: "button", style: "align-self:center", text: "Load older messages", onclick: () => { void loadOlder().catch(() => { if (older.isConnected) older.textContent = "Try loading older messages again"; }); } });
     if (d.next) msgs.append(older);
     const timeline = [
-      ...d.messages.map((m) => ({ at: m.at, render: () => renderMsg(m, linkMessage) })),
+      ...d.messages.map((m) => ({ at: m.at, render: () => renderMsg(m, threadId, d.lead.name, openPhoto, linkMessage) })),
       ...d.review.drafts.map((r) => ({ at: r.created_at, render: () => renderReview(r, threadId, d.window.open, d.review.coaching, refreshReviews) })),
     ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     for (const item of timeline) msgs.append(item.render());
@@ -921,7 +1208,7 @@
         pinned = false;
         const prevH = msgs.scrollHeight, prevTop = msgs.scrollTop;
         const frag = document.createDocumentFragment();
-        for (const m of [...o.messages].reverse()) frag.append(renderMsg(m, linkMessage, currentCursor));
+        for (const m of [...o.messages].reverse()) frag.append(renderMsg(m, threadId, d.lead.name, openPhoto, linkMessage, currentCursor));
         older.after(frag);
         if (!o.next) older.remove();
         msgs.scrollTop = prevTop + msgs.scrollHeight - prevH;

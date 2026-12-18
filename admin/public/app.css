@@ -327,6 +327,86 @@ pre.log { background: #1e1a16; color: #efe7da; font-size: 12px; padding: 12px; b
   .inbox .composer { flex: 0 0 auto; }
 }
 
+.inbox-date-toggle { display: none; }
+@media (max-width: 860px) {
+  /* Inbox only: keep the date controls available without pushing the threads down. */
+  #app[data-admin-tab="inbox"] { grid-template-columns: minmax(0, 1fr); align-content: start; }
+  #app[data-admin-tab="inbox"] > .side {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px 6px;
+    padding: 7px 10px 5px;
+    align-items: center;
+  }
+  #app[data-admin-tab="inbox"] > .side > .side-brand { grid-column: 1 / -1; padding: 0 2px; gap: 8px; }
+  #app[data-admin-tab="inbox"] .side-brand img { width: 26px; height: 26px; }
+  #app[data-admin-tab="inbox"] .side-brand small { display: none; }
+  #app[data-admin-tab="inbox"] .side-nav { flex-wrap: wrap; min-width: 0; gap: 1px; }
+  #app[data-admin-tab="inbox"] .side-nav a,
+  #app[data-admin-tab="inbox"] .side-out { font-size: 13px; padding: 8px; min-height: 44px; display: inline-flex; align-items: center; white-space: nowrap; }
+  #app[data-admin-tab="inbox"] .topbar { padding: 3px 12px; gap: 0 8px; }
+  #app[data-admin-tab="inbox"] .topbar h2 { font-size: 19px; }
+  #app[data-admin-tab="inbox"] .inbox-date-toggle {
+    display: inline-flex; align-items: center; gap: 6px; min-height: 44px;
+    padding: 5px 10px; border-color: transparent; background: transparent; font-size: 13px;
+  }
+  #app[data-admin-tab="inbox"] .inbox-date-toggle::after { content: "▾"; }
+  #app[data-admin-tab="inbox"] .inbox-date-toggle[aria-expanded="true"]::after { content: "▴"; }
+  #app[data-admin-tab="inbox"] .topbar:not(.inbox-dates-open) #filters { display: none; }
+  #app[data-admin-tab="inbox"] #filters { width: 100%; min-width: 0; padding: 0 0 8px; }
+  #app[data-admin-tab="inbox"] #filters button { min-height: 36px; }
+  #app[data-admin-tab="inbox"] .filters .custom {
+    display: grid; width: 100%; min-width: 0;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 5px;
+  }
+  #app[data-admin-tab="inbox"] .filters input[type="date"] {
+    width: 100%; min-width: 0; max-width: 100%; min-height: 38px; font-size: 16px;
+  }
+  .tab.inbox { grid-template-columns: minmax(0, 1fr); min-width: 0; }
+  .tab.inbox .inbox-list { min-width: 0; max-height: none; }
+  .inbox .inbox-tools { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 35%); padding: 7px 10px; }
+  .inbox .inbox-tools > * { width: 100%; max-width: 100%; min-height: 44px; padding: 6px 8px; }
+  .inbox .lead-list li button { min-height: 48px; padding: 7px 12px; gap: 2px; }
+  .inbox .lead-list .row1 > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .inbox .lead-list .row1 > time { flex-shrink: 0; }
+  .inbox .lead-list .row2 { gap: 4px; }
+  .inbox .lead-list .pill { padding: 1px 6px; }
+  #app[data-admin-tab="inbox"].mobile-inbox-conversation > .side,
+  #app[data-admin-tab="inbox"].mobile-inbox-conversation > .main > .topbar { display: none; }
+}
+
+@media (max-width: 860px) {
+  /* Keep scrolling inside the list so Back can restore its exact position. */
+  #app[data-admin-tab="inbox"]:not(.mobile-inbox-conversation) {
+    height: 100vh; height: 100dvh; min-height: 0;
+    grid-template-rows: auto minmax(0, 1fr); align-content: stretch;
+  }
+  #app[data-admin-tab="inbox"]:not(.mobile-inbox-conversation) > .main {
+    display: grid; min-height: 0; grid-template-rows: auto minmax(0, 1fr);
+  }
+  #app[data-admin-tab="inbox"] .tab.inbox:not(.mobile-thread-open) {
+    height: auto; min-height: 0; grid-template-rows: minmax(0, 1fr);
+  }
+  #app[data-admin-tab="inbox"] .inbox-list .lead-list { min-height: 0; }
+}
+
+/* Private inbox contact avatars: a same-size initials fallback prevents shifts. */
+.inbox .contact-avatar {
+  display: grid; place-items: center; position: relative;
+  width: 30px; height: 30px; flex: 0 0 auto; overflow: hidden;
+  border-radius: 50%; background: var(--yellow-soft); color: var(--ink);
+  font-size: 10px; line-height: 1; font-weight: 700;
+}
+.inbox .contact-avatar img {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+}
+.inbox .lead-list li button { grid-template-columns: auto minmax(0, 1fr); column-gap: 8px; }
+.inbox .lead-list li button > .contact-avatar { grid-column: 1; grid-row: 1 / span 2; align-self: center; }
+.inbox .lead-list li button > .row1, .inbox .lead-list li button > .row2 { grid-column: 2; min-width: 0; }
+.inbox .msg.contact-msg { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 7px; }
+.inbox .msg.contact-msg > .contact-avatar { width: 24px; height: 24px; grid-column: 1; grid-row: 1; }
+.inbox .msg.contact-msg > :not(.contact-avatar) { grid-column: 2; }
+
 .inbox-deals { flex: 0 0 auto; max-height: 38vh; max-height: 38dvh; overflow: auto; background: var(--surface); border-bottom: 1px solid var(--line); }
 .inbox-deals summary { cursor: pointer; padding: 8px 14px; font-size: 13px; font-weight: 700; }
 .inbox-deals summary:hover { background: var(--bg); }
@@ -342,6 +422,23 @@ pre.log { background: #1e1a16; color: #efe7da; font-size: 12px; padding: 12px; b
   .inbox-deals summary { min-height: 35px; }
   .deal-form input[type="text"] { flex: 1 0 100%; }
 }
+
+/* Conversation attachment gallery. Native dialog traps focus and supports Escape. */
+.thread-photo { padding: 0; border: 0; background: transparent; border-radius: 12px; cursor: zoom-in; max-width: 100%; }
+.thread-photo img { width: auto; height: auto; max-width: min(220px, 100%); max-height: 220px; border-radius: 12px; border: 1px solid var(--line); display: block; object-fit: cover; }
+.thread-gallery { border: 0; background: #161411; color: #fff; margin: auto; width: 100%; height: 100%; max-width: none; max-height: none; padding: max(10px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); overflow: hidden; }
+.thread-gallery[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; gap: 8px; }
+.thread-gallery::backdrop { background: #161411; }
+.gallery-top, .gallery-controls { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.gallery-top h2 { font-size: 16px; }
+.gallery-stage { display: grid; place-items: center; min-width: 0; min-height: 0; touch-action: pinch-zoom; overscroll-behavior: contain; overflow: hidden; }
+.gallery-stage img { width: 100%; height: 100%; min-height: 0; min-width: 0; object-fit: contain; -webkit-user-drag: none; user-select: none; }
+.thread-gallery .btn { min-height: 44px; color: #fff; background: #292521; border-color: #5c5349; padding: 8px 12px; }
+.thread-gallery .btn:disabled { opacity: .45; cursor: default; }
+.gallery-meta { text-align: center; line-height: 1.28; font-size: 13px; }
+.gallery-counter { display: block; font-size: 11px; color: #cfcbc5; }
+.gallery-status { font-size: 12px; text-align: center; color: #e9ded1; }
+.gallery-status:empty { display: none; }
 
 .deal-selection { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; background: var(--yellow-soft); font-size: 13px; }
 .deal-selection .btn, .deal-link-here { min-height: 36px; padding: 5px 9px; font-size: 12px; }

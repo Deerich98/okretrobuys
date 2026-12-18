@@ -77,3 +77,11 @@ The original proposal and edited wording are both retained.
 
 Checks: `node --test test/shadow-reviews.test.mjs`; rollback-only live DB checks in
 `test/shadow-reviews.sql`. No check sends to a real lead.
+
+## Inbox deal statuses
+
+`supabase/20261215_inbox_deal_statuses.sql` creates a separate owner-scoped workflow table and RPC.
+Applied on 2026-12-15 before deploying the deal controls. On a fresh database, apply it before publishing the admin. Each dated deal
+has its own status; the UI can also overlay a status on a logged pickup without modifying its original
+record. There are no writes to expenses, trips, the contact funnel, or Messenger. The thread's Deals
+section reads lazily; explicit Save writes only status and checks the original version before updating.

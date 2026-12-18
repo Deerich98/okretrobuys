@@ -18,8 +18,10 @@
 //   SUPABASE_URL, SUPABASE_ANON_KEY, OKRB_OWNER_USER_ID, OKRB_PAGE_ID, OKRB_PAGE_TOKEN,
 //   SWEEPER_PUSH_SECRET
 import { getStore } from "@netlify/blobs";
-import { inboxDealsRoute } from "../lib/inbox-deals.mjs";
 import { funnelRoute } from "../lib/funnel.mjs";
+import { readRecentLeads } from "../lib/inbox-activity.mjs";
+import { createAvatarLookup } from "../lib/inbox-avatars.mjs";
+import { inboxDealsRoute } from "../lib/inbox-deals.mjs";
 
 const GRAPH = "https://graph.facebook.com/v21.0";
 const WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -137,11 +139,11 @@ export async function restSafe(token, path) {
 }
 
 // ── Graph ───────────────────────────────────────────────────────────────────
-async function graph(path, params = {}) {
+async function graph(path, params = {}, options = {}) {
   const u = new URL(`${GRAPH}/${path}`);
   for (const [k, v] of Object.entries(params)) if (v != null && v !== "") u.searchParams.set(k, v);
   u.searchParams.set("access_token", env("OKRB_PAGE_TOKEN"));
-  const r = await fetch(u);
+  const r = await fetch(u, options);
   const d = await r.json().catch(() => ({}));
   if (!r.ok || d.error) throw new Error(`graph ${path}: ${d?.error?.message || r.status}`);
   return d;
@@ -292,14 +294,16 @@ async function leads(gate, url) {
   const r = range(url);
   const state = url.searchParams.get("state") || "";
   const q = (url.searchParams.get("q") || "").trim();
-  const limit = Math.min(Number(url.searchParams.get("limit") || 60), 200);
-  const offset = Math.max(Number(url.searchParams.get("offset") || 0), 0);
+  const boundedInt = (key, fallback, min, max) => {
+    const n = Number(url.searchParams.get(key) ?? fallback);
+    return Number.isSafeInteger(n) ? Math.min(max, Math.max(min, n)) : fallback;
+  };
+  const limit = boundedInt("limit", 60, 1, 200);
+  const offset = boundedInt("offset", 0, 0, Number.MAX_SAFE_INTEGER - 200);
   let p = `fb_leads?select=psid,thread_id,name,funnel_state,gate_state,first_message_at,last_message_at,last_inbound_at,last_outbound_at,message_count,is_converted,is_repeat,last_media_at,agreed_price_usd,meet_at,meet_spot&user_id=eq.${owner}&page_id=eq.${page}`;
-  p += `&last_message_at=gte.${r.fromTs}&last_message_at=lte.${r.toTs}`;
   if (/^[a-z_]+$/.test(state)) p += `&funnel_state=eq.${state}`;
   if (q) p += `&name=ilike.${encodeURIComponent(`*${q.replace(/[*,()]/g, " ")}*`)}`;
-  p += `&order=last_message_at.desc.nullslast&limit=${limit}&offset=${offset}`;
-  const rows = await rest(gate.token, p);
+  const rows = await readRecentLeads((path) => rest(gate.token, path), p, r, offset, limit);
   const now = Date.now();
   for (const l of rows) l.window_open = !!l.last_inbound_at && now - Date.parse(l.last_inbound_at) < WINDOW_MS;
   return json(200, { leads: rows }, { "set-cookie": gate.setCookies });
@@ -312,6 +316,15 @@ async function leadForThread(gate, threadId) {
   if (!/^t_\d+$/.test(threadId)) return null;
   const rows = await rest(gate.token, `fb_leads?select=psid,thread_id,name,funnel_state,gate_state,last_inbound_at,is_converted,agreed_price_usd,meet_at,meet_spot,seller_location&user_id=eq.${owner}&page_id=eq.${page}&thread_id=eq.${threadId}&limit=1`);
   return rows[0] || null;
+}
+
+const readAvatar = createAvatarLookup((psid) =>
+  graph(String(psid), { fields: "profile_pic" }, { signal: AbortSignal.timeout(4000) }));
+
+async function avatar(gate, url) {
+  const lead = await leadForThread(gate, url.searchParams.get("id") || "");
+  const picture = lead?.psid ? await readAvatar(env("OKRB_PAGE_ID"), lead.psid) : null;
+  return json(200, { url: picture }, { "set-cookie": gate.setCookies });
 }
 
 function shapeMessage(m, pageId) {
@@ -582,6 +595,7 @@ export default async (req) => {
     if (route === "insights" && req.method === "GET") return await insights(gate, url);
     if (route === "leads" && req.method === "GET") return await leads(gate, url);
     if (route === "thread" && req.method === "GET") return await thread(gate, url);
+    if (route === "avatar" && req.method === "GET") return await avatar(gate, url);
     if (route === "inbox-deals") return await inboxDealsRoute(req, gate, { env, json, sameOriginWrite, verifyMessage: verifyDealMessage });
     if (route === "reply" && req.method === "POST") return await reply(gate, req);
     if (route === "reviews" && req.method === "GET") {
